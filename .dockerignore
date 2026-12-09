@@ -1,0 +1,12 @@
+.git
+.gradle
+build
+data
+.env
+.env.*
+.idea
+.venv
+notebooks
+evaluation
+docs
+*.md

@@ -1,0 +1,85 @@
+name: Deploy to AWS Lightsail
+
+# Runs after CI passes on main (or manually). Builds the image, pushes it to GitHub Container Registry,
+# then SSHes into the Lightsail server and restarts the stack with the new image.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/soriot
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lowercase image name
+        run: echo "IMAGE=${IMAGE,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Copy compose files to the server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          source: "deploy/docker-compose.prod.yml,deploy/Caddyfile,deploy/backup.sh"
+          target: /opt/soriot
+          strip_components: 1
+
+      - name: Restart on the server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          envs: IMAGE
+          script: |
+            set -e
+            cd /opt/soriot
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            export APP_IMAGE="$IMAGE:${{ github.sha }}"
+            grep -q '^APP_IMAGE=' .env && sed -i "s|^APP_IMAGE=.*|APP_IMAGE=$APP_IMAGE|" .env || echo "APP_IMAGE=$APP_IMAGE" >> .env
+            chmod +x backup.sh
+            docker compose --env-file .env -f docker-compose.prod.yml pull app
+            docker compose --env-file .env -f docker-compose.prod.yml up -d
+            docker image prune -f
+            # wait for the health check to pass
+            for i in $(seq 1 30); do
+              if docker compose -f docker-compose.prod.yml exec -T app wget -qO- http://localhost:8080/actuator/health | grep -q UP; then
+                echo "healthy"; exit 0; fi
+              sleep 5
+            done
+            echo "app did not become healthy"; docker compose -f docker-compose.prod.yml logs --tail=100 app; exit 1

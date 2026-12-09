@@ -1,0 +1,13 @@
+{$DOMAIN} {
+	encode gzip
+	# Operational endpoints stay inside the server (check them with docker compose exec, see DEPLOY_AWS.md).
+	@internal path /actuator/metrics* /actuator/info*
+	respond @internal 404
+	reverse_proxy app:8080
+}
+
+# Second project on the same server (uncomment when it is deployed):
+# {$POSTURE_DOMAIN} {
+# 	encode gzip
+# 	reverse_proxy posture:8080
+# }

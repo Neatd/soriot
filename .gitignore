@@ -1,0 +1,25 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# build / IDE
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+out/
+.DS_Store
+
+# local data
+data/
+
+# python (evaluation harness, notebooks)
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+
+# generated eval reports (the offline benchmark result is committed)
+evaluation/results/*
+!evaluation/results/offline_benchmark.json

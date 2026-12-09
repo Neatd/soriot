@@ -1,0 +1,57 @@
+spring:
+  application:
+    name: soriot
+  config:
+    # Local development: KEY=VALUE pairs in a git-ignored .env file are picked up automatically.
+    import: optional:file:.env[.properties]
+  datasource:
+    # Local default: file-based H2 in PostgreSQL mode. Production sets DATABASE_URL to RDS PostgreSQL.
+    url: ${DATABASE_URL:jdbc:h2:file:./data/soriot;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH}
+    username: ${DATABASE_USERNAME:sa}
+    password: ${DATABASE_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none # schema is owned by Flyway migrations
+  flyway:
+    enabled: true
+  servlet:
+    multipart:
+      max-file-size: 6MB
+      max-request-size: 6MB
+  threads:
+    virtual:
+      enabled: true # LLM calls block for seconds; virtual threads keep that cheap
+
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+soriot:
+  gemini:
+    api-key: ${GOOGLE_API_KEY:}
+    model: ${GEMINI_MODEL:gemini-3.6-flash}
+    timeout: ${LLM_TIMEOUT:60s}
+  serpapi-key: ${SERPAPI_KEY:}
+  agent:
+    max-steps: ${AGENT_MAX_STEPS:8}
+  limits:
+    ai-calls-per-user-per-day: ${DAILY_AI_LIMIT_PER_USER:30}
+    ai-calls-total-per-day: ${DAILY_AI_LIMIT_TOTAL:500}
+  auth:
+    token-ttl: 14d
+
+logging:
+  level:
+    com.soriot: INFO
