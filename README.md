@@ -124,8 +124,6 @@ docker compose up --build   # app + postgres:16
 ./gradlew benchmark   # evaluation/results/offline_benchmark.json 생성
 ```
 
-**배포:** AWS Lightsail 서버 한 대에 app + PostgreSQL + Caddy(HTTPS)를 Docker Compose로 운영합니다. `main`에 푸시하면 GitHub Actions가 테스트 → 이미지 빌드 → GHCR 푸시 → 서버 재시작 → 헬스 체크까지 자동으로 진행합니다. DB는 매일 자동 백업합니다. 설정 방법은 [docs/DEPLOY_AWS.md](docs/DEPLOY_AWS.md)를 보세요.
-
 ## 6. 프로젝트 발전 과정
 1. **아이디어 검증 (`notebooks/`):** LangChain + Gemini로 코디 제안 → 키워드 추출 → 쇼핑 검색을 실험했습니다. 크롤링 차단과 JSON 파싱 실패 같은 한계를 확인했습니다.
 2. **Python MVP:** FastAPI + Streamlit. LLM은 의도 분류만 하고 코디는 카테고리 조합을 정렬하는 수준이었습니다. 네온 그린 상의 + 레드 스커트가 1순위로 나오는 문제가 있었고, 이 방식은 지금 `Baseline`으로 보존해 비교 기준으로 씁니다.
