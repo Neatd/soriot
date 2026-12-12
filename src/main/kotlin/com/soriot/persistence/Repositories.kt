@@ -41,3 +41,9 @@ interface AiUsageRepository : JpaRepository<AiUsageEntity, String> {
     @Query("select coalesce(sum(u.calls), 0) from AiUsageEntity u where u.usageDate = :date")
     fun totalCalls(date: LocalDate): Long
 }
+
+interface UserProfileRepository : JpaRepository<UserProfileEntity, String>
+
+interface OutfitFeedbackRepository : JpaRepository<OutfitFeedbackEntity, Long> {
+    fun findTop50ByUserIdOrderByIdDesc(userId: String): List<OutfitFeedbackEntity>
+}

@@ -47,7 +47,7 @@ object Styling {
     private fun seasonOk(item: Garment, season: Season): Boolean {
         if (item.seasons.isEmpty() || season in item.seasons) return true // unknown is not a violation
         val transitional = setOf(Season.SPRING, Season.AUTUMN)
-        return season in transitional && item.seasons.any { it in transitional } // 봄↔가을 호환
+        return season in transitional && item.seasons.any { it in transitional } // 봄/가을 호환
     }
 
     fun validateOutfit(
@@ -129,7 +129,7 @@ object Styling {
         items.filter { it.category == category }.take(limit).toMutableList()
 
     /** Generate → validate → score → diversify. Every returned outfit passed [validateOutfit]. */
-    fun recommendOutfits(items: List<Garment>, request: RecommendRequest): RecommendResult {
+    fun recommendOutfits(items: List<Garment>, request: RecommendRequest, preferences: Preferences = Preferences()): RecommendResult {
         val closet = items.associateBy { it.id }
         val season = request.season ?: request.temperature?.let(::seasonForTemperature)
         val anchor = request.anchorId?.let { closet[it] }
@@ -153,7 +153,7 @@ object Styling {
 
         val bases = tops.flatMap { t -> bottoms.map { b -> listOf(t, b) } } + dresses.map { listOf(it) }
         val needOuter = request.temperature != null && request.temperature < 17
-        data class Scored(val total: Double, val combo: List<Garment>, val check: Validation)
+        data class Scored(val total: Double, val combo: List<Garment>, val check: Validation, val notes: List<String> = emptyList())
 
         val scored = bases.mapNotNull { base ->
             val extras: List<List<Garment>> = if (shoes.isEmpty()) listOf(emptyList()) else shoes.map { listOf(it) }
@@ -169,7 +169,10 @@ object Styling {
                 .filter { anchor == null || anchor in it }
                 .map { combo -> combo to validateOutfit(combo.map { it.id }, closet, season, request.temperature) }
                 .filter { (_, check) -> check.valid }
-                .map { (combo, check) -> Scored(check.score + occasionBonus(combo, request), combo, check) }
+                .map { (combo, check) ->
+                    val (delta, notes) = preferences.adjust(combo)
+                    Scored(check.score + occasionBonus(combo, request) + delta, combo, check, notes)
+                }
                 .maxByOrNull { it.total }
         }.sortedWith(compareBy<Scored> { -it.total }.thenBy { s -> s.combo.joinToString(",") { it.id } })
 
@@ -177,7 +180,11 @@ object Styling {
         val chosen = mutableListOf<Scored>()
         val usage = mutableMapOf<String, Int>()
         val reusable = setOf(Category.SHOES, Category.BAG, Category.OUTER)
+        // Colors the user said to avoid are excluded outright (unless the user anchored on such an item).
+        val avoid = preferences.avoidFamilies
+        fun avoided(combo: List<Garment>) = combo.any { g -> g != anchor && g.colors.any { Colors.family(it) in avoid } }
         for (s in scored) {
+            if (avoid.isNotEmpty() && avoided(s.combo)) continue
             if (s.combo.any { it != anchor && it.category !in reusable && (usage[it.id] ?: 0) >= 2 }) continue
             chosen += s
             s.combo.forEach { usage[it.id] = (usage[it.id] ?: 0) + 1 }
@@ -186,8 +193,8 @@ object Styling {
         val outfits = chosen.map { s ->
             OutfitSuggestion(
                 itemIds = s.combo.map { it.id }, items = s.combo, score = s.check.score,
-                reason = s.check.positives.joinToString(" · ").ifBlank { "구성 규칙을 통과한 조합" },
-                warnings = s.check.warnings,
+                reason = (s.check.positives + s.notes.filter { "좋아요" in it }).joinToString(", ").ifBlank { "구성 규칙을 통과한 조합" },
+                warnings = s.check.warnings + s.notes.filterNot { "좋아요" in it },
             )
         }
         return RecommendResult(outfits, if (outfits.isEmpty()) "조건에 맞는 상의·하의 또는 원피스 조합이 부족합니다." else "", season)

@@ -29,7 +29,14 @@ data class Usage(val inputTokens: Int = 0, val outputTokens: Int = 0, val totalT
     operator fun plus(o: Usage) = Usage(inputTokens + o.inputTokens, outputTokens + o.outputTokens, totalTokens + o.totalTokens)
 }
 
-data class LlmTurn(val text: String, val toolCalls: List<ToolCall>, val raw: Any? = null, val usage: Usage = Usage())
+data class LlmTurn(
+    val text: String,
+    val toolCalls: List<ToolCall>,
+    val raw: Any? = null,
+    val usage: Usage = Usage(),
+    /** Model that actually answered (differs from the primary when the fallback kicked in). */
+    val model: String = "",
+)
 
 /** External provider failed (LLM, weather, shopping). Shown to users as a clear message, HTTP 503. */
 class ProviderUnavailableException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)

@@ -1,14 +1,16 @@
 "use strict";
-/* 소리옷 web UI — plain JS talking to the Spring Boot REST API (/api/**). */
+/* soriot web UI: plain JS on top of the Spring Boot REST API (/api/**). Garment drawings come from art.js. */
 
 const CATEGORIES = { TOP: "상의", BOTTOM: "하의", OUTER: "아우터", DRESS: "원피스", SHOES: "신발", BAG: "가방", ACC: "액세서리", OTHER: "기타" };
-const ICONS = { TOP: "👕", BOTTOM: "👖", OUTER: "🧥", DRESS: "👗", SHOES: "👟", BAG: "👜", ACC: "💍", OTHER: "🧺" };
 const SEASONS = { SPRING: "봄", SUMMER: "여름", AUTUMN: "가을", WINTER: "겨울" };
-const OCCASIONS = ["출근", "데이트", "하객", "데일리", "캐주얼", "운동", "미니멀"];
-const EXAMPLES = ["내일 서울 날씨에 맞춰 출근룩 골라줘", "레드 체크 스커트를 입고 싶은데 어떻게 코디하지?",
-  "옷장에 뭘 하나 더 사면 좋을까? 10만원 이하로 찾아줘", "소개팅인데 너무 꾸민 느낌 말고 깔끔하게"];
+const OCCASIONS = ["출근", "데이트", "하객", "데일리", "캐주얼", "운동", "여행"];
+const STARTERS = ["내일 출근할 때 뭐 입을까?", "레드 체크 스커트는 어떻게 입지?", "옷장에 뭘 하나 더 사면 좋을까?", "소개팅인데 깔끔하게 입고 싶어"];
+const ICON = {
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 11v9H4v-9h3Zm0 0 4-8c1.7 0 3 1.3 3 3v3h5a2 2 0 0 1 2 2.3l-1.2 7A2 2 0 0 1 17.8 20H7"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 13V4h3v9h-3Zm0 0-4 8c-1.7 0-3-1.3-3-3v-3H5a2 2 0 0 1-2-2.3l1.2-7A2 2 0 0 1 6.2 4H17"/></svg>',
+};
 
-const state = { token: load("token"), page: "chat", cid: null, closet: [], health: {}, busy: false };
+const state = { token: load("token"), page: "chat", cid: null, closet: [], health: {}, busy: false, filter: "ALL", pendingPrompt: null };
 const app = document.getElementById("app");
 
 // ---------------------------------------------------------------- utils
@@ -16,11 +18,12 @@ function load(k) { try { return localStorage.getItem(k); } catch { return null; 
 function save(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage unavailable */ } }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const $ = (sel, root = document) => root.querySelector(sel);
-const split = (s) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+const split = (s) => String(s || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+const won = (n) => (n == null ? "" : `${Math.round(n).toLocaleString("ko-KR")}원`);
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3200);
 }
 
 async function api(method, path, body, isForm = false) {
@@ -30,26 +33,23 @@ async function api(method, path, body, isForm = false) {
   let res;
   try {
     res = await fetch(path, { method, headers, body: isForm ? body : body ? JSON.stringify(body) : undefined });
-  } catch { throw new Error("서버에 연결하지 못했습니다."); }
-  if (res.status === 401 && !path.startsWith("/api/auth")) { logout(false); throw new Error("로그인이 필요합니다."); }
+  } catch { throw new Error("서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요."); }
+  if (res.status === 401 && !path.startsWith("/api/auth")) { logout(false); throw new Error("다시 로그인해 주세요."); }
   const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
   if (!res.ok) throw new Error(data?.detail || "요청을 처리하지 못했습니다.");
   return data;
 }
 
-async function safe(fn) {
-  try { return await fn(); } catch (e) { toast(e.message); return null; }
-}
+async function safe(fn) { try { return await fn(); } catch (e) { toast(e.message); return null; } }
 
 const imageCache = new Map();
-async function imageUrl(id) {
+function imageUrl(id) {
   if (!imageCache.has(id)) {
     imageCache.set(id, fetch("/api/images/" + id, { headers: { Authorization: "Bearer " + state.token } })
       .then((r) => (r.ok ? r.blob() : null)).then((b) => (b ? URL.createObjectURL(b) : null)).catch(() => null));
   }
   return imageCache.get(id);
 }
-
 function hydrateImages(root) {
   root.querySelectorAll("[data-image]").forEach(async (el) => {
     const url = await imageUrl(el.dataset.image);
@@ -58,64 +58,97 @@ function hydrateImages(root) {
 }
 
 // ---------------------------------------------------------------- components
-function garment(item, small = false) {
-  return `<div class="garment ${small ? "small" : ""}">
-    <div class="thumb" style="background:${esc(item.swatch)}" ${item.imageId ? `data-image="${esc(item.imageId)}"` : ""}>${ICONS[item.category] || "🧺"}</div>
-    <div class="title">${esc(item.title)}</div>
-    ${small ? "" : `<div class="muted">${esc(CATEGORIES[item.category])}${item.colors?.length ? " · " + esc(item.colors.join("·")) : ""}${item.formality ? " · 격식 " + item.formality + "/5" : ""}</div>`}
-  </div>`;
+function visual(item) {
+  return `<div class="visual" ${item.imageId ? `data-image="${esc(item.imageId)}"` : ""}>${GarmentArt.svg(item)}</div>`;
 }
 
-function outfitCard(o, i) {
-  return `<div class="card outfit">
-    <div class="row"><b>${esc(o.title || "코디 " + (i + 1))}</b><span class="badge">규칙 점수 ${o.score}</span></div>
-    <div class="items">${o.items.map((it) => garment(it, true)).join("")}</div>
-    ${o.reason ? `<div>${esc(o.reason)}</div>` : ""}
-    ${(o.warnings || []).slice(0, 3).map((w) => `<div class="warn">⚠️ ${esc(w)}</div>`).join("")}
-  </div>`;
+function tile(item, compact = false) {
+  const meta = [CATEGORIES[item.category], (item.colors || []).join(", ")].filter(Boolean).join(" / ");
+  return `<figure class="tile ${compact ? "compact" : ""}">${visual(item)}
+    <figcaption>${esc(item.title)}${compact ? "" : `<span class="meta">${esc(meta)}</span>`}</figcaption></figure>`;
 }
 
-function weatherBanner(w) {
+function lookCard(o, i, withFeedback = true) {
+  const ids = esc((o.itemIds || []).join(","));
+  return `<article class="look">
+    <div class="board">${o.items.map((it) => tile(it, true)).join("")}</div>
+    <h3>${esc(o.title || `코디 ${i + 1}`)}<span class="score" title="색 조화·계절·기온·격식 규칙 점수">${o.score}점</span></h3>
+    ${o.reason ? `<p class="why">${esc(o.reason)}</p>` : ""}
+    ${(o.warnings || []).slice(0, 2).map((w) => `<p class="warn">${esc(w)}</p>`).join("")}
+    ${withFeedback ? `<div class="actions"><span class="muted">이 코디는 어떤가요?</span>
+      <button class="icon-btn" data-fb="1" data-ids="${ids}">${ICON.up}좋아요</button>
+      <button class="icon-btn" data-fb="-1" data-ids="${ids}">${ICON.down}별로예요</button></div>` : ""}
+  </article>`;
+}
+
+function weatherLine(w) {
   if (!w) return "";
-  return `<div class="weather">🌤️ <b>${esc(w.city)} ${esc(w.date)}</b> · ${esc(w.summary)} · ${Math.round(w.tempMin)}~${Math.round(w.tempMax)}°C · 강수확률 ${w.rainProbability}%<br>${esc(w.advice)}</div>`;
+  const [, m, d] = String(w.date).split("-").map(Number);
+  return `<div class="weather-line"><span><strong>${esc(w.city)}</strong> ${m && d ? `${m}월 ${d}일` : esc(w.date)}</span>
+    <span>${esc(w.summary)}, ${Math.round(w.tempMin)}~${Math.round(w.tempMax)}°C</span><span>강수확률 ${w.rainProbability}%</span></div>`;
 }
 
 function productsView(products) {
   if (!products?.length) return "";
-  return `<div><b>🛍️ 추천 상품</b><div class="products">${products.map((p) => `
-    <a class="card product" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none">
-      ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : ""}
-      <div>${esc(p.title)}</div><div class="muted">${esc(p.merchant)} · ${esc(p.priceText)}</div>
-    </a>`).join("")}</div></div>`;
+  return `<div class="products">${products.map((p) => `
+    <a class="product" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">
+      ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : `<div class="visual"></div>`}
+      <p class="name">${esc(p.title)}</p><p class="price">${esc(p.priceText)}</p><p class="muted">${esc(p.merchant)}</p>
+    </a>`).join("")}</div>`;
 }
 
-function traceView(trace, m) {
+function processView(trace, m) {
   if (!trace?.length) return "";
   const steps = trace.map((t) => {
-    if (t.type === "llm") return `<div class="step">🧠 <b>Step ${t.step}</b> LLM 판단 (${t.ms}ms) → <code>${esc(t.calls.join(", ") || "텍스트 응답")}</code></div>${t.thought ? `<div class="muted">${esc(t.thought)}</div>` : ""}`;
-    if (t.type === "tool") return `<div class="step">${t.ok ? "🔧" : "❌"} <code>${esc(t.name)}(${esc(JSON.stringify(t.args))})</code> · ${t.ms}ms</div><pre>${esc(t.result)}</pre>`;
-    if (t.type === "guardrail") return t.accepted
-      ? `<div class="step">🛡️ 가드레일 통과: 모든 코디가 실제 옷장·규칙 검증을 통과</div>`
-      : `<div class="step">🛡️ <b>가드레일 거절</b> → 에이전트에게 수정 요청</div>${t.problems.map((p) => `<div class="warn">• ${esc(p)}</div>`).join("")}`;
+    if (t.type === "llm") return `<div class="step">판단 ${t.step}: <b>${esc(t.calls.join(", ") || "답변 작성")}</b> <span>(${t.ms}ms)</span></div>`;
+    if (t.type === "tool") return `<div class="step">${t.ok ? "도구 실행" : "도구 오류"}: <b>${esc(t.name)}</b> <span>(${t.ms}ms)</span><pre>${esc(JSON.stringify(t.args))}\n${esc(t.result)}</pre></div>`;
+    if (t.type === "guardrail") {
+      if (t.accepted) return `<div class="step"><b>검증 통과</b>: 모든 코디가 실제 옷장과 규칙 검사를 통과했어요.</div>`;
+      const notes = [...(t.problems || []), ...(t.quality || [])];
+      return `<div class="step"><b>${t.problems?.length ? "검증 실패, 다시 작성" : "품질 점검 의견 전달"}</b>${notes.map((p) => `<br>${esc(p)}`).join("")}</div>`;
+    }
     return "";
   }).join("");
-  return `<details class="trace"><summary>🔎 에이전트 추론 과정 · LLM ${m.llm_calls}회 · 도구 ${m.tool_calls}회 · ${(m.latency_ms / 1000).toFixed(1)}초 · ${(m.total_tokens || 0).toLocaleString()} 토큰</summary>
-    ${steps}<div class="muted" style="margin-top:8px">model: ${esc(m.model)} · prompt: ${esc(m.prompt_version)} · 가드레일 수정 ${m.guardrail_repairs}회</div></details>`;
+  return `<details class="process"><summary>답변 과정 보기 (${(m.latency_ms / 1000).toFixed(1)}초, 도구 ${m.tool_calls}회)</summary>
+    <div class="steps">${steps}<div class="step">모델 ${esc(m.model)}, 프롬프트 ${esc(m.prompt_version)}, 토큰 ${(m.total_tokens || 0).toLocaleString()}</div></div></details>`;
 }
 
-function assistantView(d) {
-  return `<div class="bubble ai">${weatherBanner(d.weather)}<div class="reply">${esc(d.reply)}</div>
-    ${(d.outfits || []).map(outfitCard).join("")}${productsView(d.products)}${traceView(d.trace, d.metrics || {})}</div>`;
+function aiMessage(d) {
+  return `<div class="msg-ai">${weatherLine(d.weather)}<p class="reply">${esc(d.reply)}</p>
+    ${(d.outfits || []).map((o, i) => lookCard(o, i)).join("")}${productsView(d.products)}${processView(d.trace, d.metrics || {})}</div>`;
 }
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-fb]");
+  if (!b) return;
+  const ok = await safe(() => api("POST", "/api/feedback", { itemIds: b.dataset.ids.split(","), rating: Number(b.dataset.fb) }));
+  if (!ok) return;
+  b.parentElement.querySelectorAll("[data-fb]").forEach((x) => { x.disabled = true; });
+  b.classList.add("chosen");
+  toast(b.dataset.fb === "1" ? "좋아하는 코디로 기억할게요." : "다음 추천에서는 이 조합을 빼 둘게요.");
+});
 
 // ---------------------------------------------------------------- auth
 function renderAuth(mode = "login") {
-  app.innerHTML = `<div class="auth card">
-    <h1>👗 소리옷</h1><p class="muted">내 옷장과 실제 날씨를 아는 AI 스타일리스트 에이전트<br>Kotlin · Spring Boot · Gemini function calling · 가드레일</p>
-    <div class="tabs"><button data-mode="login" class="${mode === "login" ? "active" : ""}">로그인</button><button data-mode="register" class="${mode === "register" ? "active" : ""}">회원가입</button></div>
-    <form id="authForm"><label>아이디 (영문·숫자 3~40자)</label><input name="username" autocomplete="username" required>
-      <label>비밀번호 (10자 이상)</label><input name="password" type="password" autocomplete="${mode === "login" ? "current-password" : "new-password"}" required>
-      <div style="margin-top:14px"><button class="primary" style="width:100%">${mode === "login" ? "로그인" : "가입하고 시작하기"}</button></div></form></div>`;
+  const sample = [
+    { title: "화이트 셔츠", category: "TOP", subcategory: "셔츠", swatch: "#f5f5f2" },
+    { title: "베이지 슬랙스", category: "BOTTOM", subcategory: "슬랙스", swatch: "#d6c3a3" },
+    { title: "카멜 코트", category: "OUTER", subcategory: "코트", swatch: "#d6c3a3" },
+    { title: "브라운 구두", category: "SHOES", subcategory: "구두", swatch: "#7b5539" },
+  ];
+  app.innerHTML = `<div class="auth">
+    <section class="hero"><div class="wordmark">soriot</div>
+      <div><h1>옷장에 있는 옷으로,<br>오늘 날씨에 맞게.</h1>
+        <p>등록한 옷과 일기예보를 보고 바로 입을 수 있는 코디를 골라 드려요. 없는 옷을 지어내지 않고, 고른 이유까지 알려 드립니다.</p></div>
+      <div class="flatlay" aria-hidden="true">${sample.map((s) => `<div class="visual">${GarmentArt.svg(s)}</div>`).join("")}</div></section>
+    <section class="form-side"><form id="authForm">
+      <div class="tabs"><button type="button" data-mode="login" class="${mode === "login" ? "active" : ""}">로그인</button>
+        <button type="button" data-mode="register" class="${mode === "register" ? "active" : ""}">회원가입</button></div>
+      <label for="username">아이디</label><input id="username" name="username" autocomplete="username" required placeholder="영문, 숫자 3~40자">
+      <label for="password">비밀번호</label><input id="password" name="password" type="password" required placeholder="10자 이상"
+        autocomplete="${mode === "login" ? "current-password" : "new-password"}">
+      <button class="btn primary" style="width:100%;margin-top:22px;padding:12px">${mode === "login" ? "로그인" : "가입하고 시작하기"}</button>
+    </form></section></div>`;
   app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => renderAuth(b.dataset.mode)));
   $("#authForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -138,55 +171,58 @@ async function boot() {
   if (state.token) render();
 }
 
-async function refreshCloset() {
-  const res = await safe(() => api("GET", "/api/closet"));
-  state.closet = res?.items || [];
-}
+async function refreshCloset() { state.closet = (await safe(() => api("GET", "/api/closet")))?.items || []; }
 
 async function render() {
-  const convs = state.page === "chat" ? (await safe(() => api("GET", "/api/conversations"))) || [] : [];
-  if (state.page === "chat" && !state.cid) state.cid = convs[0]?.id || (await safe(() => api("POST", "/api/conversations")))?.id;
   const usage = await safe(() => api("GET", "/api/me/usage"));
   const h = state.health;
-  app.innerHTML = `<div class="shell"><aside class="side"><div class="brand">👗 소리옷</div>
-    <nav>${[["chat", "💬 AI 스타일리스트"], ["closet", "👚 내 옷장"], ["analysis", "🧩 옷장 분석"]]
-      .map(([k, l]) => `<button data-page="${k}" class="${state.page === k ? "active" : ""}">${l}</button>`).join("")}</nav>
-    ${state.page === "chat" ? `<button id="newConv" style="margin-top:12px">＋ 새 대화</button><div class="convs">${convs.slice(0, 15)
-      .map((c) => `<button data-cid="${esc(c.id)}" class="${c.id === state.cid ? "active" : ""}">${esc(c.title)}</button>`).join("")}</div>` : ""}
-    <div class="foot"><span>${h.llmEnabled ? "🟢" : "🔴"} AI 에이전트 · ${h.shoppingEnabled ? "🟢" : "⚪"} 상품 검색</span>
-      <span>모델: ${esc(h.model || "?")}</span>${usage ? `<span>오늘 AI 사용 ${usage.used}/${usage.limit}회</span>` : ""}
-      <button class="ghost" id="logout" style="text-align:left;padding:0">로그아웃</button></div></aside>
-    <main id="main"></main></div>`;
+  app.innerHTML = `<header class="topbar"><div class="inner"><div class="wordmark">soriot</div>
+      <nav class="nav">${[["chat", "스타일리스트"], ["closet", "옷장"], ["analysis", "옷장 분석"]]
+        .map(([k, l]) => `<button data-page="${k}" class="${state.page === k ? "active" : ""}">${l}</button>`).join("")}</nav>
+      <div class="right">${usage ? `<span class="usage" title="${h.llmEnabled ? "AI 연결됨" : "AI 키가 설정되지 않음"}"><span class="status-dot ${h.llmEnabled ? "" : "off"}"></span>오늘 남은 질문 ${usage.remaining}회</span>` : ""}
+        <button class="btn quiet" id="profileBtn">취향 설정</button><button class="btn quiet" id="logout">로그아웃</button></div></div></header>
+    <main class="page" id="main"></main><dialog id="dialog"></dialog>`;
   app.querySelectorAll("[data-page]").forEach((b) => (b.onclick = () => { state.page = b.dataset.page; render(); }));
-  app.querySelectorAll("[data-cid]").forEach((b) => (b.onclick = () => { state.cid = b.dataset.cid; render(); }));
-  $("#newConv")?.addEventListener("click", async () => { const c = await safe(() => api("POST", "/api/conversations")); if (c) { state.cid = c.id; render(); } });
   $("#logout").onclick = () => logout();
+  $("#profileBtn").onclick = openProfile;
   const main = $("#main");
   if (state.page === "chat") await chatPage(main);
   else if (state.page === "closet") closetPage(main);
   else analysisPage(main);
 }
 
-function demoButton() {
-  return `<div class="card" style="margin-bottom:16px">옷장이 비어 있어요. 데모 옷장(14벌)으로 바로 체험해 보세요. <button class="primary" id="seedDemo">✨ 데모 옷장 불러오기</button></div>`;
+function emptyCloset() {
+  return `<div class="empty"><h2>옷장이 비어 있어요</h2><p>샘플 옷장 14벌로 먼저 둘러보거나, 옷장 탭에서 내 옷을 등록해 보세요.</p>
+    <button class="btn primary" id="seedDemo">샘플 옷장 불러오기</button></div>`;
 }
-
 function bindDemo(root) {
   $("#seedDemo", root)?.addEventListener("click", async () => {
-    if (await safe(() => api("POST", "/api/closet/demo"))) { await refreshCloset(); render(); }
+    if (await safe(() => api("POST", "/api/closet/demo"))) { await refreshCloset(); toast("샘플 옷장을 불러왔어요."); render(); }
   });
 }
 
-// ---------------------------------------------------------------- chat page
+// ---------------------------------------------------------------- chat
 async function chatPage(main) {
+  const convs = (await safe(() => api("GET", "/api/conversations"))) || [];
+  if (!state.cid) state.cid = convs[0]?.id || (await safe(() => api("POST", "/api/conversations")))?.id;
   const history = (await safe(() => api("GET", `/api/conversations/${state.cid}/messages`))) || [];
-  main.innerHTML = `<h2>💬 AI 스타일리스트</h2>${state.closet.length ? "" : demoButton()}
-    <div class="chat" id="chat">${history.map((m) => (m.role === "user" ? `<div class="bubble user">${esc(m.reply)}</div>` : assistantView(m))).join("")}
-    ${history.length ? "" : `<div><div class="muted" style="margin-bottom:8px">이렇게 물어보세요</div><div class="examples">${EXAMPLES.map((e) => `<button data-example="${esc(e)}">${esc(e)}</button>`).join("")}</div></div>`}</div>
-    <div class="composer"><form id="composer"><input id="msg" placeholder="예: 이번 주말 부산 여행 코디 추천해줘" autocomplete="off" maxlength="2000"><button class="primary">보내기</button></form></div>`;
+  main.innerHTML = `<div class="chat-layout">
+    <aside class="conversations"><button class="btn new" id="newConv">새 대화</button>
+      ${convs.slice(0, 20).map((c) => `<button class="conv ${c.id === state.cid ? "active" : ""}" data-cid="${esc(c.id)}" title="${esc(c.title)}">${esc(c.title)}</button>`).join("")}</aside>
+    <section class="thread" id="thread" aria-live="polite">
+      ${state.closet.length ? "" : emptyCloset()}
+      ${history.map((m) => (m.role === "user" ? `<div class="msg-user">${esc(m.reply)}</div>` : aiMessage(m))).join("")}
+      ${history.length ? "" : `<div class="starter"><h2>오늘은 어디 가세요?</h2>
+        <p class="muted">일정이나 날씨, 입고 싶은 옷을 말해 주면 옷장에서 골라 드려요.</p>
+        <div class="prompts">${STARTERS.map((s) => `<button data-starter="${esc(s)}">${esc(s)}</button>`).join("")}</div></div>`}
+    </section></div>
+    <div class="composer"><form id="composer"><label class="sr-only" for="msg">메시지</label>
+      <input id="msg" placeholder="예: 이번 주말 부산 여행 코디 골라줘" autocomplete="off" maxlength="2000"><button class="btn primary">보내기</button></form></div>`;
   bindDemo(main);
   hydrateImages(main);
-  main.querySelectorAll("[data-example]").forEach((b) => (b.onclick = () => send(b.dataset.example)));
+  $("#newConv").onclick = async () => { const c = await safe(() => api("POST", "/api/conversations")); if (c) { state.cid = c.id; render(); } };
+  main.querySelectorAll("[data-cid]").forEach((b) => (b.onclick = () => { state.cid = b.dataset.cid; render(); }));
+  main.querySelectorAll("[data-starter]").forEach((b) => (b.onclick = () => send(b.dataset.starter)));
   $("#composer").onsubmit = (e) => { e.preventDefault(); const v = $("#msg").value.trim(); if (v) send(v); };
   if (state.pendingPrompt) { const p = state.pendingPrompt; state.pendingPrompt = null; send(p); }
   window.scrollTo(0, document.body.scrollHeight);
@@ -195,38 +231,41 @@ async function chatPage(main) {
 async function send(text) {
   if (state.busy) return;
   state.busy = true;
-  const chat = $("#chat");
-  chat.querySelector(".examples")?.parentElement.remove();
-  chat.insertAdjacentHTML("beforeend", `<div class="bubble user">${esc(text)}</div><div class="thinking" id="thinking">옷장·날씨를 확인하고 코디를 검증하는 중</div>`);
+  const thread = $("#thread");
+  thread.querySelector(".starter")?.remove();
+  thread.insertAdjacentHTML("beforeend", `<div class="msg-user">${esc(text)}</div><p class="thinking" id="thinking">옷장과 날씨를 확인하고 있어요</p>`);
   $("#msg").value = "";
+  $("#composer button").disabled = true;
   window.scrollTo(0, document.body.scrollHeight);
   const data = await safe(() => api("POST", "/api/chat", { message: text, conversationId: state.cid }));
   $("#thinking")?.remove();
   if (data) {
-    chat.insertAdjacentHTML("beforeend", assistantView(data)); hydrateImages(chat);
-    const active = document.querySelector(".convs button.active");
+    thread.insertAdjacentHTML("beforeend", aiMessage(data));
+    hydrateImages(thread);
+    const active = document.querySelector(".conv.active");
     if (active && active.textContent === "새 대화") active.textContent = text.slice(0, 30);
   }
+  $("#composer button").disabled = false;
   state.busy = false;
   window.scrollTo(0, document.body.scrollHeight);
 }
 
-// ---------------------------------------------------------------- closet page
-function garmentForm(d = {}) {
-  return `<div class="cols">
-      <div><label>이름*</label><input name="title" value="${esc(d.title)}" required maxlength="120"></div>
-      <div><label>카테고리*</label><select name="category">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${d.category === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
-      <div><label>세부 종류</label><input name="subcategory" value="${esc(d.subcategory)}" placeholder="셔츠, 슬랙스 …"></div>
-      <div><label>색상 (쉼표 구분)</label><input name="colors" value="${esc((d.colors || []).join(", "))}"></div>
-      <div><label>패턴</label><input name="pattern" value="${esc(d.pattern || "무지")}"></div>
-      <div><label>격식 (1 운동복 · 3 출근 · 5 정장)</label><input name="formality" type="number" min="1" max="5" value="${d.formality || 3}"></div>
+// ---------------------------------------------------------------- closet
+function garmentFields(d = {}) {
+  return `<div class="form-row">
+      <div><label for="f-title">이름</label><input id="f-title" name="title" value="${esc(d.title)}" required maxlength="120" placeholder="예: 네이비 울 니트"></div>
+      <div><label for="f-cat">종류</label><select id="f-cat" name="category">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${d.category === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div><label for="f-sub">세부 종류</label><input id="f-sub" name="subcategory" value="${esc(d.subcategory)}" placeholder="셔츠, 슬랙스, 스니커즈"></div>
+      <div><label for="f-colors">색상</label><input id="f-colors" name="colors" value="${esc((d.colors || []).join(", "))}" placeholder="네이비, 화이트"></div>
+      <div><label for="f-pattern">패턴</label><input id="f-pattern" name="pattern" value="${esc(d.pattern || "무지")}" placeholder="무지, 체크, 스트라이프"></div>
+      <div><label for="f-formality">격식 (1 운동복, 3 출근, 5 정장)</label><input id="f-formality" name="formality" type="number" min="1" max="5" value="${d.formality || 3}"></div>
     </div>
-    <label>계절</label><div class="row">${Object.entries(SEASONS).map(([k, v]) => `<label style="margin:0;display:flex;gap:4px;align-items:center;color:var(--ink)"><input type="checkbox" name="seasons" value="${k}" style="width:auto" ${(d.seasons || []).includes(k) ? "checked" : ""}>${v}</label>`).join("")}</div>
-    <label>태그 (쉼표 구분)</label><input name="tags" value="${esc((d.tags || []).join(", "))}" placeholder="출근, 데이트, 미니멀">
-    <label>설명</label><textarea name="description" rows="2">${esc(d.description)}</textarea>`;
+    <label>계절</label><div class="seasons">${Object.entries(SEASONS).map(([k, v]) => `<label><input type="checkbox" name="seasons" value="${k}" ${(d.seasons || []).includes(k) ? "checked" : ""}>${v}</label>`).join("")}</div>
+    <label for="f-tags">어울리는 상황</label><input id="f-tags" name="tags" value="${esc((d.tags || []).join(", "))}" placeholder="출근, 데이트, 여행">
+    <label for="f-desc">메모</label><textarea id="f-desc" name="description" rows="2">${esc(d.description)}</textarea>`;
 }
 
-function readForm(form, imageId) {
+function readGarment(form, imageId) {
   const f = new FormData(form);
   return { title: f.get("title"), category: f.get("category"), subcategory: f.get("subcategory"), colors: split(f.get("colors")),
     pattern: f.get("pattern"), formality: Number(f.get("formality")) || null, seasons: f.getAll("seasons"), tags: split(f.get("tags")),
@@ -234,89 +273,127 @@ function readForm(form, imageId) {
 }
 
 function closetPage(main) {
-  let imageId = null;
-  main.innerHTML = `<h2>👚 내 옷장 · ${state.closet.length}벌</h2>${state.closet.length ? "" : demoButton()}
-    <details class="card" ${state.closet.length ? "" : "open"} style="margin-bottom:18px"><summary><b>＋ 옷 추가하기</b> <span class="muted">사진을 올리면 AI가 속성을 채워드려요</span></summary>
-      <div class="row" style="margin-top:12px"><input type="file" id="photo" accept="image/*" style="width:auto"><button id="autotag" disabled>✨ AI 자동 태깅</button><span id="tagStatus" class="muted"></span></div>
-      <div id="preview" style="max-width:140px;margin-top:8px"></div>
-      <form id="addForm">${garmentForm()}<div style="margin-top:12px"><button class="primary">저장</button></div></form></details>
-    <div class="grid">${state.closet.map((it) => `<div class="card" data-edit="${esc(it.id)}" style="cursor:pointer">${garment(it)}</div>`).join("")}</div>
-    <dialog id="editDialog"><form id="editForm" method="dialog"></form></dialog>`;
+  const counts = state.closet.reduce((acc, g) => ({ ...acc, [g.category]: (acc[g.category] || 0) + 1 }), {});
+  const shown = state.filter === "ALL" ? state.closet : state.closet.filter((g) => g.category === state.filter);
+  main.innerHTML = `<div class="page-head"><div><h1>옷장</h1><p>${state.closet.length}벌. 사진을 올리면 AI가 종류와 색을 채워 드려요.</p></div>
+      <button class="btn primary" id="addBtn">옷 추가</button></div>
+    ${state.closet.length ? `<div class="filters" role="tablist">
+      <button data-filter="ALL" class="${state.filter === "ALL" ? "active" : ""}">전체<span class="count">${state.closet.length}</span></button>
+      ${Object.entries(CATEGORIES).filter(([k]) => counts[k]).map(([k, v]) => `<button data-filter="${k}" class="${state.filter === k ? "active" : ""}">${v}<span class="count">${counts[k]}</span></button>`).join("")}</div>
+      <div class="closet-grid">${shown.map((g) => `<button class="tile" data-edit="${esc(g.id)}">${tile(g).replace(/^<figure class="tile ">|<\/figure>$/g, "")}</button>`).join("")}</div>`
+      : emptyCloset()}`;
   bindDemo(main);
   hydrateImages(main);
-
-  $("#photo").onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const fd = new FormData(); fd.append("file", file);
-    $("#tagStatus").textContent = "업로드 중…";
-    const res = await safe(() => api("POST", "/api/images", fd, true));
-    $("#tagStatus").textContent = res ? "업로드 완료" : "";
-    if (res) { imageId = res.imageId; $("#autotag").disabled = false; $("#preview").innerHTML = `<img src="${URL.createObjectURL(file)}" style="width:100%;border-radius:10px">`; }
-  };
-  $("#autotag").onclick = async () => {
-    $("#autotag").disabled = true; $("#tagStatus").textContent = "Gemini Vision이 사진을 분석하는 중…";
-    const draft = await safe(() => api("POST", `/api/images/${imageId}/autotag`));
-    $("#autotag").disabled = false;
-    if (draft) { $("#addForm").innerHTML = garmentForm(draft) + `<div style="margin-top:12px"><button class="primary">저장</button></div>`; $("#tagStatus").textContent = `AI 제안 완료 (확신도 ${Math.round(draft.confidence * 100)}%) — 확인 후 저장하세요.`; }
-    else $("#tagStatus").textContent = "";
-  };
-  $("#addForm").onsubmit = async (e) => {
-    e.preventDefault();
-    if (await safe(() => api("POST", "/api/closet/items", readForm(e.target, imageId)))) { toast("저장했어요."); await refreshCloset(); render(); }
-  };
-  main.querySelectorAll("[data-edit]").forEach((card) => (card.onclick = () => openEdit(state.closet.find((x) => x.id === card.dataset.edit))));
+  $("#addBtn").onclick = () => openGarmentDialog();
+  main.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { state.filter = b.dataset.filter; closetPage(main); }));
+  main.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => openGarmentDialog(state.closet.find((g) => g.id === b.dataset.edit))));
 }
 
-function openEdit(item) {
-  const dialog = $("#editDialog");
-  const form = $("#editForm");
-  form.innerHTML = `<h3>✏️ ${esc(item.title)}</h3>${garmentForm(item)}<div class="row" style="margin-top:14px;justify-content:space-between">
-    <button type="button" id="del" class="ghost" style="color:#b42318">삭제</button><div class="row"><button type="button" id="cancel">취소</button><button class="primary" id="saveEdit">저장</button></div></div>`;
+function openGarmentDialog(item) {
+  const dialog = $("#dialog");
+  let imageId = item?.imageId || null;
+  dialog.innerHTML = `<form id="garmentForm"><h2>${item ? "옷 정보 수정" : "옷 추가"}</h2>
+    ${item ? "" : `<p class="muted" style="margin-top:6px">사진을 올리고 "사진으로 채우기"를 누르면 AI가 아래 항목을 제안해요. 확인 후 저장하세요.</p>
+      <div style="display:flex;gap:14px;align-items:center;margin-top:14px"><div id="preview" class="visual" style="width:72px;aspect-ratio:3/4;background:var(--board);border-radius:6px;overflow:hidden"></div>
+        <div style="flex:1"><input type="file" id="photo" accept="image/*"><button type="button" class="btn" id="autotag" style="margin-top:8px" disabled>사진으로 채우기</button>
+        <span id="tagStatus" class="muted" style="margin-left:8px"></span></div></div>`}
+    <div id="fields">${garmentFields(item)}</div>
+    <div class="dialog-actions">${item ? `<button type="button" class="btn quiet danger" id="del">삭제</button>` : ""}
+      <button type="button" class="btn" id="cancel">취소</button><button class="btn primary">저장</button></div></form>`;
   $("#cancel").onclick = () => dialog.close();
-  $("#del").onclick = async () => {
-    if (!confirm(`'${item.title}'을(를) 삭제할까요?`)) return;
-    if (await safe(() => api("DELETE", `/api/closet/items/${item.id}`))) { dialog.close(); await refreshCloset(); render(); }
-  };
-  form.onsubmit = async (e) => {
+  if (!item) {
+    $("#photo").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const fd = new FormData(); fd.append("file", file);
+      $("#tagStatus").textContent = "올리는 중";
+      const res = await safe(() => api("POST", "/api/images", fd, true));
+      $("#tagStatus").textContent = res ? "" : "업로드 실패";
+      if (res) { imageId = res.imageId; $("#autotag").disabled = false; $("#preview").innerHTML = `<img src="${URL.createObjectURL(file)}" alt="" style="width:100%;height:100%;object-fit:cover">`; }
+    };
+    $("#autotag").onclick = async () => {
+      $("#autotag").disabled = true; $("#tagStatus").textContent = "사진을 분석하는 중";
+      const draft = await safe(() => api("POST", `/api/images/${imageId}/autotag`));
+      $("#autotag").disabled = false;
+      $("#tagStatus").textContent = draft ? `확신도 ${Math.round(draft.confidence * 100)}%, 확인 후 저장하세요` : "";
+      if (draft) $("#fields").innerHTML = garmentFields(draft);
+    };
+  } else {
+    $("#del").onclick = async () => {
+      if (!confirm(`'${item.title}'을(를) 옷장에서 삭제할까요?`)) return;
+      if (await safe(() => api("DELETE", `/api/closet/items/${item.id}`))) { dialog.close(); toast("삭제했어요."); await refreshCloset(); render(); }
+    };
+  }
+  $("#garmentForm").onsubmit = async (e) => {
     e.preventDefault();
-    if (await safe(() => api("PUT", `/api/closet/items/${item.id}`, readForm(form, item.imageId)))) { dialog.close(); toast("수정했어요."); await refreshCloset(); render(); }
+    const body = readGarment(e.target, imageId);
+    const saved = await safe(() => (item ? api("PUT", `/api/closet/items/${item.id}`, body) : api("POST", "/api/closet/items", body)));
+    if (saved) { dialog.close(); toast(item ? "수정했어요." : "옷장에 추가했어요."); await refreshCloset(); render(); }
   };
   dialog.showModal();
 }
 
-// ---------------------------------------------------------------- analysis page
+// ---------------------------------------------------------------- profile
+async function openProfile() {
+  const p = (await safe(() => api("GET", "/api/me/profile"))) || {};
+  const dialog = $("#dialog");
+  dialog.innerHTML = `<form id="profileForm"><h2>취향 설정</h2>
+    <p class="muted" style="margin-top:6px">스타일리스트 답변과 추천 모두 이 설정을 반영해요.</p>
+    <label for="p-gender">성별 (상품 검색에 사용)</label><select id="p-gender" name="gender">${[["", "선택 안 함"], ["여성", "여성"], ["남성", "남성"]]
+      .map(([v, l]) => `<option value="${v}" ${p.gender === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+    <label for="p-style">좋아하는 스타일</label><input id="p-style" name="styleKeywords" value="${esc((p.styleKeywords || []).join(", "))}" placeholder="미니멀, 캐주얼, 클래식">
+    <label for="p-avoid">피하고 싶은 색</label><input id="p-avoid" name="avoidColors" value="${esc((p.avoidColors || []).join(", "))}" placeholder="레드, 형광">
+    <label for="p-notes">메모</label><input id="p-notes" name="notes" maxlength="200" value="${esc(p.notes)}" placeholder="예: 와이드 핏 선호, 키 160">
+    <div class="dialog-actions"><button type="button" class="btn" id="cancel">취소</button><button class="btn primary">저장</button></div></form>`;
+  $("#cancel").onclick = () => dialog.close();
+  $("#profileForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const saved = await safe(() => api("PUT", "/api/me/profile", { gender: f.get("gender"), styleKeywords: split(f.get("styleKeywords")),
+      avoidColors: split(f.get("avoidColors")), notes: f.get("notes") }));
+    if (saved) { dialog.close(); toast("취향을 저장했어요."); }
+  };
+  dialog.showModal();
+}
+
+// ---------------------------------------------------------------- analysis
 function analysisPage(main) {
-  if (!state.closet.length) { main.innerHTML = `<h2>🧩 옷장 분석</h2>${demoButton()}`; bindDemo(main); return; }
-  const options = state.closet.map((it) => `<option value="${esc(it.id)}">${ICONS[it.category]} ${esc(it.title)}</option>`).join("");
-  main.innerHTML = `<h2>🧩 옷장 분석</h2><p class="muted">아래 기능은 LLM 없이 결정적 규칙 엔진으로 동작합니다. 에이전트가 쓰는 바로 그 도구들입니다.</p>
-    <div class="card" style="margin-bottom:16px"><h3>⚡ 날씨 반영 빠른 코디</h3>
-      <form id="quick" class="cols"><div><label>도시</label><input name="city" value="서울"></div>
-        <div><label>날짜</label><select name="day"><option value="0">오늘</option><option value="1">내일</option><option value="2">모레</option></select></div>
-        <div><label>원하는 격식 (1~5)</label><input name="formality" type="number" min="1" max="5" value="3"></div>
-        <div><label>상황</label><select name="occasion"><option value="">상관없음</option>${OCCASIONS.map((o) => `<option>${o}</option>`).join("")}</select></div>
-        <div style="align-self:end"><button class="primary">코디 만들기</button></div></form><div id="quickOut" style="margin-top:12px;display:grid;gap:10px"></div></div>
-    <div class="card" style="margin-bottom:16px"><h3>🛒 무엇을 사면 좋을까</h3><div id="gaps" class="muted">계산 중…</div></div>
-    <div class="card"><h3>🔗 이 옷과 어울리는 옷</h3><select id="pairTarget">${options}</select><div id="pairOut" style="margin-top:12px;display:grid;gap:10px"></div></div>`;
+  if (!state.closet.length) { main.innerHTML = `<div class="page-head"><div><h1>옷장 분석</h1></div></div>${emptyCloset()}`; bindDemo(main); return; }
+  const options = state.closet.map((g) => `<option value="${esc(g.id)}">${esc(g.title)}</option>`).join("");
+  main.innerHTML = `<div class="page-head"><div><h1>옷장 분석</h1><p>AI 없이 규칙으로 계산해요. 스타일리스트가 답할 때 쓰는 것과 같은 엔진입니다.</p></div></div>
+    <section class="panel"><h2>날씨에 맞춘 코디</h2><p class="muted">도시와 날짜, 상황을 고르면 지금 옷장으로 만들 수 있는 조합을 보여 줘요.</p>
+      <form id="quick" class="form-row"><div><label for="q-city">도시</label><input id="q-city" name="city" value="서울"></div>
+        <div><label for="q-day">날짜</label><select id="q-day" name="day"><option value="0">오늘</option><option value="1">내일</option><option value="2">모레</option></select></div>
+        <div><label for="q-occ">상황</label><select id="q-occ" name="occasion"><option value="">상관없음</option>${OCCASIONS.map((o) => `<option>${o}</option>`).join("")}</select></div>
+        <div><label for="q-form">원하는 격식 (1~5)</label><input id="q-form" name="formality" type="number" min="1" max="5" value="3"></div>
+        <div style="align-self:end"><button class="btn primary" style="width:100%;padding:10px">코디 보기</button></div></form>
+      <div id="quickOut" style="display:grid;gap:14px;margin-top:18px"></div></section>
+    <section class="panel"><h2>다음에 사면 좋은 옷</h2><p class="muted" id="gapMethod">계산하는 중</p><div id="gaps"></div></section>
+    <section class="panel"><h2>이 옷과 어울리는 옷</h2><p class="muted">옷 하나를 고르면 잘 맞는 조합을 찾아 드려요.</p>
+      <label class="sr-only" for="pairTarget">기준 옷</label><select id="pairTarget" style="max-width:360px">${options}</select>
+      <div id="pairOut" style="display:grid;gap:14px;margin-top:16px"></div></section>`;
 
   $("#quick").onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    const out = $("#quickOut"); out.innerHTML = `<div class="thinking">날씨를 조회하는 중</div>`;
+    const out = $("#quickOut");
+    out.innerHTML = `<p class="thinking">날씨를 확인하고 있어요</p>`;
     const w = await safe(() => api("GET", `/api/weather?city=${encodeURIComponent(f.get("city"))}&daysAhead=${f.get("day")}`));
     const res = await safe(() => api("POST", "/api/recommend", { temperature: w?.feelsLikeAvg ?? null, occasionTags: f.get("occasion") ? [f.get("occasion")] : [],
       targetFormality: Number(f.get("formality")), count: 3 }));
-    out.innerHTML = weatherBanner(w) + (res ? res.outfits.map(outfitCard).join("") + (res.notice ? `<div class="muted">${esc(res.notice)}</div>` : "") : "");
+    out.innerHTML = weatherLine(w) + (res ? res.outfits.map((o, i) => lookCard(o, i)).join("") + (res.notice ? `<p class="muted">${esc(res.notice)}</p>` : "") : "");
     hydrateImages(out);
   };
 
   safe(() => api("GET", "/api/closet/gaps")).then((g) => {
     if (!g) return;
-    $("#gaps").innerHTML = `<div style="color:var(--ink)">지금 만들 수 있는 완성 코디 (신발 포함, 점수 60+): <b>${g.currentOutfits}개</b></div><div class="muted">${esc(g.method)}</div>
-      ${g.suggestions.map((s) => `<div class="row card" style="margin-top:10px;justify-content:space-between"><div><b>${ICONS[s.category]} ${esc(s.title)}</b> → 새 코디 <b>+${s.newOutfits}개</b><div class="muted">어울리는 상황: ${esc(s.tags.join(", "))}</div></div>
-        <button data-shop="${esc(s.title)}">상품 찾아보기</button></div>`).join("") || "<div>기본 아이템이 잘 갖춰져 있어요!</div>"}`;
+    $("#gapMethod").textContent = `지금 옷장으로 완성 코디 ${g.currentOutfits}개를 만들 수 있어요. 아래 옷을 하나 더하면 늘어나는 코디 수입니다.`;
+    $("#gaps").innerHTML = g.suggestions.map((s) => `<div class="gap-item">${visual({ title: s.title, category: s.category, subcategory: s.title, swatch: swatchFor(s.title) })}
+        <div><strong>${esc(s.title)}</strong><p class="muted">${esc(s.tags.join(", "))}에 잘 어울려요</p></div>
+        <div class="gain"><strong>+${s.newOutfits}</strong><span class="muted">코디</span></div>
+        <button class="btn" data-shop="${esc(s.title)}">상품 찾기</button></div>`).join("") || `<p>기본 아이템이 잘 갖춰져 있어요.</p>`;
     $("#gaps").querySelectorAll("[data-shop]").forEach((b) => (b.onclick = () => {
-      state.pendingPrompt = `${b.dataset.shop} 사려고 해. 내 옷장과 잘 어울리는 상품 찾아줘`; state.page = "chat"; render();
+      state.pendingPrompt = `${b.dataset.shop}를 사려고 해. 내 옷장과 잘 어울리는 상품을 찾아줘`; state.page = "chat"; render();
     }));
   });
 
@@ -324,12 +401,17 @@ function analysisPage(main) {
     const out = $("#pairOut");
     const r = await safe(() => api("GET", `/api/closet/items/${$("#pairTarget").value}/pairings`));
     if (!r) return;
-    out.innerHTML = Object.entries(r.bestPartners).map(([cat, ps]) => `<div><b>${CATEGORIES[cat]}</b>: ${ps.map((p) => `${esc(p.title)} (${p.score})`).join(" · ")}</div>`).join("")
-      + r.outfits.map(outfitCard).join("");
+    out.innerHTML = r.outfits.map((o, i) => lookCard(o, i)).join("") || `<p class="muted">함께 입을 만한 조합을 찾지 못했어요.</p>`;
     hydrateImages(out);
   };
   $("#pairTarget").onchange = showPairs;
   showPairs();
+}
+
+/* Gap suggestions have no stored swatch; derive one from the color word in the title. */
+function swatchFor(title) {
+  const map = [["화이트", "#f5f5f2"], ["블랙", "#1b1b1b"], ["그레이", "#9a9a9a"], ["네이비", "#1f2a44"], ["베이지", "#d6c3a3"], ["데님", "#4a6fa5"], ["인디고", "#4a6fa5"], ["브라운", "#7b5539"]];
+  return (map.find(([k]) => title.includes(k)) || [null, "#cfcfcf"])[1];
 }
 
 boot();

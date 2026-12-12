@@ -2,6 +2,8 @@ package com.soriot.agent
 
 import com.soriot.domain.Category
 import com.soriot.domain.Garment
+import com.soriot.domain.ItemResolver
+import com.soriot.domain.Preferences
 import com.soriot.domain.RecommendRequest
 import com.soriot.domain.Season
 import com.soriot.domain.Styling
@@ -20,7 +22,11 @@ class AgentContext(
     val imageLoader: ((String) -> ByteArray?)? = null,
     /** Explicit ceiling parsed from the user's own words (see Budget). */
     val userBudget: Int? = null,
+    /** Profile + feedback-learned preferences (personalization). */
+    val preferences: Preferences = Preferences(),
 ) {
+    /** Closet items the current message refers to (filled by the agent with ItemResolver). */
+    var referenced: List<ItemResolver.Match> = emptyList()
     val products = linkedMapOf<String, Product>()
     var weatherInfo: WeatherInfo? = null
     var productSearches = 0
@@ -109,7 +115,7 @@ object Tools {
             occasionTags = a.strList("occasion_tags"), targetFormality = a.int("target_formality"),
             anchorId = a.str("anchor_id"), excludeIds = a.strList("exclude_ids"),
             count = (a.int("count") ?: 5).coerceIn(1, 5),
-        ))
+        ), ctx.preferences)
         return mapOf(
             "candidates" to result.outfits.map { o ->
                 mapOf("item_ids" to o.itemIds, "titles" to o.items.map { it.title }, "score" to o.score,
@@ -152,7 +158,10 @@ object Tools {
         if (ctx.productSearches >= MAX_PRODUCT_SEARCHES) {
             return mapOf("error" to "상품 검색은 한 번의 요청에 ${MAX_PRODUCT_SEARCHES}회까지입니다. 지금까지의 결과로 답하세요.")
         }
-        val query = a.str("query") ?: return mapOf("error" to "query가 필요합니다.")
+        val raw = a.str("query") ?: return mapOf("error" to "query가 필요합니다.")
+        // Deterministic personalization: shopping results differ a lot by gender, so add it when the model forgot.
+        val gender = ctx.preferences.profile.gender
+        val query = if (gender.isNotBlank() && !raw.contains(gender)) "$gender $raw" else raw
         ctx.productSearches++
         val maxPrice = listOfNotNull(a.int("max_price"), ctx.userBudget).minOrNull()
         val found = try {

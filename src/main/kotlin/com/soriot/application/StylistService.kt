@@ -34,6 +34,7 @@ class StylistService(
     private val closet: ClosetService,
     private val images: ImageService,
     private val limiter: UsageLimiter,
+    private val profiles: ProfileService,
     private val conversations: ConversationRepository,
     private val messages: MessageRepository,
     private val llm: LlmClient,
@@ -75,6 +76,7 @@ class StylistService(
             weather = weather, shopping = shopping.ifAvailable, vision = vision,
             imageLoader = { id -> images.load(userId, id) },
             userBudget = Budget.explicitCeiling(message),
+            preferences = profiles.preferences(userId),
         )
         val result = agent.run(message, past, ctx)
         record(conversation, message, result)
@@ -109,8 +111,9 @@ class StylistService(
         result.trace.filter { it["type"] == "tool" }.forEach {
             meters.counter("soriot.agent.tool.calls", "tool", it["name"].toString(), "ok", it["ok"].toString()).increment()
         }
-        log.info("agent_turn latency_ms={} llm_calls={} tool_calls={} repairs={} tokens={} outfits={} products={}",
-            m["latency_ms"], m["llm_calls"], m["tool_calls"], m["guardrail_repairs"], m["total_tokens"],
-            result.outfits.size, result.products.size)
+        meters.counter("soriot.agent.quality.reviews").increment((m["quality_reviews"] as Number).toDouble())
+        log.info("agent_turn latency_ms={} llm_calls={} tool_calls={} repairs={} reviews={} tokens={} outfits={} products={} prompt={}",
+            m["latency_ms"], m["llm_calls"], m["tool_calls"], m["guardrail_repairs"], m["quality_reviews"], m["total_tokens"],
+            result.outfits.size, result.products.size, m["prompt_version"])
     }
 }

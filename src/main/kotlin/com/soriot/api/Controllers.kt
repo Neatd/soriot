@@ -5,6 +5,7 @@ import com.soriot.application.AuthService
 import com.soriot.application.ClosetService
 import com.soriot.application.ImageService
 import com.soriot.application.NotFoundException
+import com.soriot.application.ProfileService
 import com.soriot.application.StylistService
 import com.soriot.application.UsageLimiter
 import com.soriot.config.AuthInterceptor.Companion.USER_ID
@@ -39,7 +40,8 @@ import com.soriot.agent.ProductSearch
 class HealthController(private val props: SoriotProperties, private val shopping: ObjectProvider<ProductSearch>) {
     @GetMapping("/health")
     fun health() = mapOf(
-        "status" to "ok", "version" to "1.0.0", "model" to props.gemini.model,
+        "status" to "ok", "version" to "1.1.0", "model" to props.gemini.model,
+        "fallbackModel" to props.gemini.fallbackModel, "promptVersion" to com.soriot.agent.Prompts.VERSION,
         "llmEnabled" to props.gemini.apiKey.isNotBlank(), "shoppingEnabled" to (shopping.ifAvailable != null),
         "dailyAiLimitPerUser" to props.limits.aiCallsPerUserPerDay,
     )
@@ -97,11 +99,15 @@ class ClosetController(private val closet: ClosetService) {
 
 @RestController
 @RequestMapping("/api")
-class RecommendController(private val closet: ClosetService, private val weather: WeatherProvider) {
-    /** Rule-based outfits without the LLM (works without any API key). */
+class RecommendController(
+    private val closet: ClosetService,
+    private val weather: WeatherProvider,
+    private val profiles: ProfileService,
+) {
+    /** Rule-based outfits without the LLM (works without any API key), personalized by profile + feedback. */
     @PostMapping("/recommend")
     fun recommend(@RequestAttribute(USER_ID) userId: String, @Valid @RequestBody body: RecommendBody) =
-        Styling.recommendOutfits(closet.list(userId), body.toRequest())
+        Styling.recommendOutfits(closet.list(userId), body.toRequest(), profiles.preferences(userId))
 
     @GetMapping("/weather")
     fun weather(@RequestParam(defaultValue = "서울") city: String, @RequestParam(defaultValue = "0") daysAhead: Int) =
@@ -146,4 +152,24 @@ class ChatController(private val stylist: StylistService, private val limiter: U
 
     @GetMapping("/me/usage")
     fun usage(@RequestAttribute(USER_ID) userId: String) = limiter.status(userId)
+}
+
+@RestController
+@RequestMapping("/api")
+class ProfileController(private val profiles: ProfileService) {
+    @GetMapping("/me/profile")
+    fun profile(@RequestAttribute(USER_ID) userId: String) = profiles.profile(userId)
+
+    @PutMapping("/me/profile")
+    fun update(@RequestAttribute(USER_ID) userId: String, @Valid @RequestBody body: ProfileRequest) =
+        profiles.update(userId, body.toProfile())
+
+    /** Like (+1) / dislike (-1) on an outfit; feeds item affinity, the recommender and the agent prompt. */
+    @PostMapping("/feedback")
+    @ResponseStatus(HttpStatus.CREATED)
+    fun feedback(@RequestAttribute(USER_ID) userId: String, @Valid @RequestBody body: FeedbackRequest): Map<String, Boolean> {
+        if (body.rating == 0) throw com.soriot.application.InvalidInputException("rating은 1 또는 -1이어야 합니다.")
+        profiles.addFeedback(userId, body.itemIds, body.rating)
+        return mapOf("ok" to true)
+    }
 }

@@ -107,3 +107,24 @@ class AiUsageEntity(
     @Column(nullable = false) val usageDate: LocalDate,
     @Column(nullable = false) var calls: Int = 0,
 )
+
+@Entity
+@Table(name = "user_profiles")
+class UserProfileEntity(
+    @Id val userId: String,
+    var gender: String = "",
+    @Convert(converter = StringListConverter::class) var styleKeywords: List<String> = emptyList(),
+    @Convert(converter = StringListConverter::class) var avoidColors: List<String> = emptyList(),
+    var notes: String = "",
+    @Column(nullable = false) var updatedAt: Instant = Instant.now(),
+)
+
+@Entity
+@Table(name = "outfit_feedback")
+class OutfitFeedbackEntity(
+    @Column(nullable = false) val userId: String,
+    @Convert(converter = StringListConverter::class) @Column(nullable = false) val itemIds: List<String>,
+    @Column(nullable = false) val rating: Int,
+    @Column(nullable = false) val createdAt: Instant = Instant.now(),
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) val id: Long? = null,
+)

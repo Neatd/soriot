@@ -27,6 +27,7 @@ import org.springframework.test.web.servlet.delete
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.multipart
 import org.springframework.test.web.servlet.post
+import org.springframework.test.web.servlet.put
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -185,5 +186,41 @@ class ApiIntegrationTest {
         postItem("""{"title":"x","category":"TOP","formality":9}""").andExpect { status { isUnprocessableEntity() } }
         postItem("""{"title":"네이비 니트","category":"TOP","colors":["네이비"]}""")
             .andExpect { status { isCreated() }; jsonPath("$.swatch") { value("#1f2a44") } }
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun `profile and feedback personalize recommendations and reach the agent prompt`() {
+        val token = account()
+        val items = seedDemo(token)
+        mvc.put("/api/me/profile") {
+            header("Authorization", bearer(token)); contentType = MediaType.APPLICATION_JSON
+            content = """{"gender":"여성","styleKeywords":["미니멀"],"avoidColors":["레드"],"notes":"키 160"}"""
+        }.andExpect { status { isOk() }; jsonPath("$.avoidColors[0]") { value("레드") } }
+        mvc.put("/api/me/profile") {
+            header("Authorization", bearer(token)); contentType = MediaType.APPLICATION_JSON; content = """{"gender":"기타"}"""
+        }.andExpect { status { isUnprocessableEntity() } }
+
+        val recommended = mvc.post("/api/recommend") {
+            header("Authorization", bearer(token)); contentType = MediaType.APPLICATION_JSON; content = """{"season":"WINTER","count":5}"""
+        }.json()["outfits"] as List<Map<String, Any?>>
+        val titles = recommended.flatMap { o -> (o["items"] as List<Map<String, Any?>>).map { it["title"] } }
+        assertTrue(titles.none { it == "레드 체크 플리츠 스커트" })
+
+        val pair = listOf(items.first { it["title"] == "화이트 옥스포드 셔츠" }["id"], items.first { it["title"] == "베이지 와이드 슬랙스" }["id"])
+        mvc.post("/api/feedback") {
+            header("Authorization", bearer(token)); contentType = MediaType.APPLICATION_JSON
+            content = mapper.writeValueAsString(mapOf("itemIds" to pair, "rating" to 1))
+        }.andExpect { status { isCreated() } }
+        mvc.post("/api/feedback") {
+            header("Authorization", bearer(account())); contentType = MediaType.APPLICATION_JSON
+            content = mapper.writeValueAsString(mapOf("itemIds" to pair, "rating" to 1))
+        }.andExpect { status { isNotFound() } } // someone else's garments
+
+        val cid = newConversation(token)
+        llm.enqueue(turn(call("final_answer", "reply" to "ok")))
+        chat(token, cid, "오늘 뭐 입지?").andExpect { status { isOk() } }
+        val prompt = llm.systems.last()
+        assertTrue("피하는 색: 레드" in prompt && "좋아요한 코디: 화이트 옥스포드 셔츠 + 베이지 와이드 슬랙스" in prompt)
     }
 }

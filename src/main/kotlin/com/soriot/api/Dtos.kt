@@ -1,6 +1,7 @@
 package com.soriot.api
 
 import com.soriot.application.GarmentInput
+import com.soriot.domain.UserProfile
 import com.soriot.domain.Category
 import com.soriot.domain.RecommendRequest
 import com.soriot.domain.Season
@@ -51,4 +52,18 @@ data class RecommendBody(
 data class ChatRequest(
     @field:NotBlank @field:Size(max = 2000, message = "메시지는 2000자 이하로 입력해 주세요.") val message: String,
     @field:NotBlank val conversationId: String,
+)
+
+data class ProfileRequest(
+    @field:Pattern(regexp = "^(|여성|남성)$", message = "성별은 '여성', '남성' 또는 빈 값입니다.") val gender: String = "",
+    @field:Size(max = 10) val styleKeywords: List<@Size(max = 20) String> = emptyList(),
+    @field:Size(max = 10) val avoidColors: List<@Size(max = 20) String> = emptyList(),
+    @field:Size(max = 200) val notes: String = "",
+) {
+    fun toProfile() = UserProfile(gender, styleKeywords, avoidColors, notes)
+}
+
+data class FeedbackRequest(
+    @field:Size(min = 1, max = 6) val itemIds: List<String>,
+    @field:Min(-1) @field:Max(1) val rating: Int,
 )

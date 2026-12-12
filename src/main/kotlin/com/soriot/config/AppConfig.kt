@@ -23,7 +23,15 @@ data class SoriotProperties(
     val limits: Limits = Limits(),
     val auth: Auth = Auth(),
 ) {
-    data class Gemini(val apiKey: String = "", val model: String = "gemini-3.6-flash", val timeout: Duration = Duration.ofSeconds(60))
+    data class Gemini(
+        val apiKey: String = "",
+        val model: String = "gemini-3.6-flash",
+        /** Used when the primary model is rate-limited, overloaded or unavailable. Empty = no fallback. */
+        val fallbackModel: String = "",
+        /** Optional generationConfig.thinkingConfig.thinkingLevel (e.g. "low", "high"). Empty = model default. */
+        val thinkingLevel: String = "",
+        val timeout: Duration = Duration.ofSeconds(60),
+    )
     data class Agent(val maxSteps: Int = 8)
     data class Limits(val aiCallsPerUserPerDay: Int = 30, val aiCallsTotalPerDay: Int = 500)
     data class Auth(val tokenTtl: Duration = Duration.ofDays(14))

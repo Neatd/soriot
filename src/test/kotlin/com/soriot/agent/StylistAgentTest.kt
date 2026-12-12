@@ -2,6 +2,9 @@ package com.soriot.agent
 
 import com.soriot.domain.Category
 import com.soriot.domain.DemoCloset
+import com.soriot.domain.OutfitFeedback
+import com.soriot.domain.Preferences
+import com.soriot.domain.UserProfile
 import com.soriot.support.FakeShopping
 import com.soriot.support.FakeWeather
 import com.soriot.support.ScriptedLlm
@@ -135,5 +138,91 @@ class StylistAgentTest {
         val messages = StylistAgent.historyMessages(past)
         assertEquals(Role.USER, messages[0].role)
         assertTrue("item-00" in messages[1].text)
+    }
+}
+
+/** v2: quality gate, referenced items, personalization, prompt context. */
+class QualityGateTest {
+    private val closet = DemoCloset.withIds().associateBy { it.id }
+    private fun id(title: String) = closet.values.first { it.title == title }.id
+
+    @Test
+    fun `weather mismatch gets one quality review then the fix is accepted`() {
+        val noOuter = listOf(id("네이비 울 니트"), id("베이지 와이드 슬랙스"), id("브라운 더비 슈즈"))
+        val withCoat = noOuter + id("카멜 울 코트")
+        val llm = ScriptedLlm(
+            turn(call("get_weather", "city" to "서울")),
+            turn(call("final_answer", "reply" to "니트 코디예요.", "outfits" to listOf(mapOf("item_ids" to noOuter, "reason" to "x")))),
+            { m ->
+                @Suppress("UNCHECKED_CAST")
+                val review = lastToolOutput(m, "final_answer")["quality_review"] as List<String>
+                assertTrue(review.any { "아우터" in it })
+                call("final_answer", "reply" to "코트를 더했어요.", "outfits" to listOf(mapOf("item_ids" to withCoat, "reason" to "보온")))
+            },
+        )
+        val ctx = AgentContext("u", closet, weather = FakeWeather(max = 4.0, min = -3.0))
+        val result = StylistAgent(llm).run("오늘 뭐 입지?", emptyList(), ctx)
+        assertEquals(withCoat, result.outfits.single().itemIds)
+        assertEquals(1, result.metrics["quality_reviews"])
+        assertEquals(0, result.metrics["guardrail_repairs"])
+    }
+
+    @Test
+    fun `the model may keep its choice after the review if it explains`() {
+        val neonRed = listOf(id("네온 그린 트레이닝 상의"), id("레드 체크 플리츠 스커트"), id("화이트 레더 스니커즈"))
+        val answer = call("final_answer", "reply" to "과감한 조합을 원하셔서 그대로 둘게요.",
+            "outfits" to listOf(mapOf("item_ids" to neonRed, "reason" to "요청대로")))
+        val result = StylistAgent(ScriptedLlm(turn(answer), turn(answer))).run("튀게 입고 싶어", emptyList(), AgentContext("u", closet))
+        assertEquals(neonRed, result.outfits.single().itemIds) // accepted on the second submission
+        assertEquals(1, result.metrics["quality_reviews"])
+    }
+
+    @Test
+    fun `ignoring the item the user asked about triggers a review`() {
+        val skirt = id("레드 체크 플리츠 스커트")
+        val withoutSkirt = listOf(id("화이트 옥스포드 셔츠"), id("베이지 와이드 슬랙스"))
+        val llm = ScriptedLlm(
+            turn(call("final_answer", "reply" to "이렇게 입어 보세요.", "outfits" to listOf(mapOf("item_ids" to withoutSkirt, "reason" to "x")))),
+            { m ->
+                @Suppress("UNCHECKED_CAST")
+                val review = lastToolOutput(m, "final_answer")["quality_review"] as List<String>
+                assertTrue(review.single().contains("레드 체크 플리츠 스커트"))
+                call("final_answer", "reply" to "스커트로 바꿨어요.",
+                    "outfits" to listOf(mapOf("item_ids" to listOf(id("네이비 울 니트"), skirt), "reason" to "네이비와 레드 체크")))
+            },
+        )
+        val result = StylistAgent(llm).run("레드 체크 스커트 어떻게 입지?", emptyList(), AgentContext("u", closet))
+        assertTrue(skirt in result.outfits.single().itemIds)
+        assertTrue(llm.systems.first().contains("$skirt (레드 체크 플리츠 스커트)")) // resolved ID is given to the model
+    }
+
+    @Test
+    fun `prompt carries closet index, season, profile and feedback`() {
+        val shirt = id("화이트 옥스포드 셔츠")
+        val prefs = Preferences.from(UserProfile(gender = "여성", avoidColors = listOf("레드")),
+            listOf(OutfitFeedback(listOf(shirt, id("베이지 와이드 슬랙스")), 1)))
+        val prompt = Prompts.system(closet, 50_000, prefs, today = java.time.LocalDate.of(2026, 12, 10))
+        assertTrue(prompt.contains("$shirt | 화이트 옥스포드 셔츠 | 상의/셔츠 | 화이트"))
+        assertTrue(prompt.contains("계절: 겨울"))
+        assertTrue(prompt.contains("피하는 색: 레드"))
+        assertTrue(prompt.contains("좋아요한 코디: 화이트 옥스포드 셔츠 + 베이지 와이드 슬랙스"))
+        assertTrue(prompt.contains("50,000원"))
+    }
+
+    @Test
+    fun `profile gender is added to shopping queries`() {
+        val shopping = FakeShopping()
+        val ctx = AgentContext("u", closet, shopping = shopping, preferences = Preferences(UserProfile(gender = "남성")))
+        StylistAgent(ScriptedLlm(turn(call("search_products", "query" to "블랙 로퍼")), turn(call("final_answer", "reply" to "ok"))))
+            .run("로퍼 찾아줘", emptyList(), ctx)
+        assertEquals("남성 블랙 로퍼", shopping.queries.single().first)
+    }
+
+    @Test
+    fun `avoided colors in a proposed outfit are flagged`() {
+        val ctx = AgentContext("u", closet, preferences = Preferences(UserProfile(avoidColors = listOf("레드"))))
+        val verdict = StylistAgent(ScriptedLlm()).checkFinalAnswer(mapOf("reply" to "x",
+            "outfits" to listOf(mapOf("item_ids" to listOf(id("네이비 울 니트"), id("레드 체크 플리츠 스커트"))))), ctx)
+        assertTrue(verdict.accepted && verdict.quality.any { "피하는 색" in it })
     }
 }

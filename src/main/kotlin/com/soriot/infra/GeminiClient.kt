@@ -52,9 +52,9 @@ class GeminiClient(private val props: SoriotProperties.Gemini, private val mappe
             "tools" to listOf(mapOf("functionDeclarations" to tools.map {
                 mapOf("name" to it.name, "description" to it.description, "parametersJsonSchema" to it.parameters)
             })),
-            "generationConfig" to mapOf("temperature" to 0.3, "maxOutputTokens" to 4096),
+            "generationConfig" to generationConfig(mapOf("temperature" to 0.3, "maxOutputTokens" to 4096)),
         )
-        val response = generate(body)
+        val (response, servedBy) = generate(body)
         val content = response.path("candidates").path(0).path("content")
         val parts = content.path("parts")
         val text = parts.filter { it.has("text") && !it.path("thought").asBoolean(false) }.joinToString("") { it.path("text").asText() }
@@ -67,7 +67,7 @@ class GeminiClient(private val props: SoriotProperties.Gemini, private val mappe
             val reason = response.path("candidates").path(0).path("finishReason").asText("UNKNOWN")
             throw ProviderUnavailableException("AI가 빈 응답을 반환했습니다(사유: $reason). 다시 시도해 주세요.")
         }
-        return LlmTurn(text, calls, raw = content, usage = usage(response))
+        return LlmTurn(text, calls, raw = content, usage = usage(response), model = servedBy)
     }
 
     private fun toContent(m: Message): Any = when (m.role) {
@@ -94,7 +94,7 @@ class GeminiClient(private val props: SoriotProperties.Gemini, private val mappe
             "generationConfig" to mapOf("temperature" to 0.2, "maxOutputTokens" to 2048,
                 "responseMimeType" to "application/json", "responseJsonSchema" to DRAFT_SCHEMA),
         )
-        val json = text(generate(body))
+        val json = text(generate(body).first)
         return try {
             val draft = mapper.readValue(json, GarmentDraft::class.java)
             draft.copy(formality = draft.formality.coerceIn(1, 5), confidence = draft.confidence.coerceIn(0.0, 1.0))
@@ -111,10 +111,13 @@ class GeminiClient(private val props: SoriotProperties.Gemini, private val mappe
             "contents" to listOf(mapOf("role" to "user", "parts" to listOf(imagePart(image), mapOf("text" to "이 옷의 외형을 설명해 주세요.")))),
             "generationConfig" to mapOf("temperature" to 0.3, "maxOutputTokens" to 1024),
         )
-        return text(generate(body)).ifBlank { "설명을 생성하지 못했습니다." }
+        return text(generate(body).first).ifBlank { "설명을 생성하지 못했습니다." }
     }
 
     // ------------------------------------------------------------------------------- plumbing
+    private fun generationConfig(base: Map<String, Any?>): Map<String, Any?> =
+        if (props.thinkingLevel.isBlank()) base else base + ("thinkingConfig" to mapOf("thinkingLevel" to props.thinkingLevel))
+
     private fun imagePart(image: ByteArray) =
         mapOf("inlineData" to mapOf("mimeType" to "image/jpeg", "data" to Base64.getEncoder().encodeToString(image)))
 
@@ -127,32 +130,43 @@ class GeminiClient(private val props: SoriotProperties.Gemini, private val mappe
             u.path("totalTokenCount").asInt())
     }
 
-    /** POST generateContent with bounded retries on 429/5xx/timeouts and user-friendly errors. */
-    private fun generate(body: Any): JsonNode {
+    /**
+     * POST generateContent with bounded retries on 429/5xx/timeouts, then the fallback model (if configured).
+     * Returns the response and the model that produced it.
+     */
+    private fun generate(body: Any): Pair<JsonNode, String> {
         if (props.apiKey.isBlank()) {
             throw ProviderUnavailableException("GOOGLE_API_KEY가 설정되지 않았습니다. (옷장 관리·규칙 기반 코디·옷장 분석은 키 없이도 동작합니다)")
         }
         var lastStatus: Int? = null
         var lastError: Exception? = null
-        for (attempt in 0..RETRIES) {
-            try {
-                return http.post()
-                    .uri("/models/{model}:generateContent", props.model)
-                    .header("x-goog-api-key", props.apiKey)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(body)
-                    .retrieve()
-                    .body<JsonNode>() ?: throw ProviderUnavailableException("AI 응답이 비어 있습니다.")
-            } catch (e: RestClientResponseException) {
-                lastStatus = e.statusCode.value()
-                lastError = e
-                log.warn("gemini_error status={} attempt={} body={}", lastStatus, attempt, e.responseBodyAsString.take(300))
-                if (NO_RETRY.contains(e.statusCode.value())) break
-            } catch (e: ResourceAccessException) { // timeouts, connection resets
-                lastError = e
-                log.warn("gemini_io_error attempt={} message={}", attempt, e.message)
+        val models = listOf(props.model, props.fallbackModel).filter { it.isNotBlank() }.distinct()
+        for ((index, model) in models.withIndex()) {
+            val retries = if (index == 0) RETRIES else 1
+            for (attempt in 0..retries) {
+                try {
+                    val response = http.post()
+                        .uri("/models/{model}:generateContent", model)
+                        .header("x-goog-api-key", props.apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(body)
+                        .retrieve()
+                        .body<JsonNode>() ?: throw ProviderUnavailableException("AI 응답이 비어 있습니다.")
+                    if (index > 0) log.info("gemini_fallback_used model={}", model)
+                    return response to model
+                } catch (e: RestClientResponseException) {
+                    lastStatus = e.statusCode.value()
+                    lastError = e
+                    log.warn("gemini_error model={} status={} attempt={} body={}", model, lastStatus, attempt, e.responseBodyAsString.take(300))
+                    if (NO_RETRY.contains(e.statusCode.value())) break
+                } catch (e: ResourceAccessException) { // timeouts, connection resets
+                    lastError = e
+                    log.warn("gemini_io_error model={} attempt={} message={}", model, attempt, e.message)
+                }
+                if (attempt < retries) Thread.sleep(if (lastStatus == 429) 4000L * (attempt + 1) else 1500L * (attempt + 1))
             }
-            if (attempt < RETRIES) Thread.sleep(if (lastStatus == 429) 4000L * (attempt + 1) else 1500L * (attempt + 1))
+            // Bad request or bad key will fail on every model; anything else (429, 5xx, 404 model, timeout) may succeed on the fallback.
+            if (lastStatus == 400 || lastStatus == 401 || lastStatus == 403) break
         }
         val message = when (lastStatus) {
             400 -> "AI 요청 형식이 거절되었습니다. 로그를 확인해 주세요."
