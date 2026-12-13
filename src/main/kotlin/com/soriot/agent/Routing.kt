@@ -8,6 +8,8 @@ package com.soriot.agent
  *    the same prompt, tools and guardrail apply to both.
  *  - FailoverLlmClient: when the primary provider fails (quota, outage, bad key), switch to the secondary
  *    provider and keep using it for a cooldown period, so every request doesn't wait on a dead provider.
+ *  - CircuitBreakerLlmClient: once every provider has failed, fail fast for a while so the caller
+ *    (StylistService) answers with the rule engine in about a second instead of waiting on retries again.
  */
 
 enum class ModelTier { LIGHT, STANDARD }
@@ -68,5 +70,33 @@ class FailoverLlmClient(
             }
         }
         return secondary.complete(system, messages, tools)
+    }
+}
+
+/**
+ * Fails fast for [openMs] after the wrapped client fails, instead of letting each request wait through
+ * retries and timeouts again. The next call after the window tries the provider once more.
+ */
+class CircuitBreakerLlmClient(
+    private val delegate: LlmClient,
+    private val openMs: Long = 120_000,
+    private val clock: () -> Long = System::currentTimeMillis,
+) : LlmClient {
+    override val model: String get() = delegate.model
+
+    @Volatile private var openUntil = 0L
+    @Volatile private var lastError = ""
+
+    val isOpen: Boolean get() = clock() < openUntil
+
+    override fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): LlmTurn {
+        if (isOpen) throw ProviderUnavailableException(lastError.ifBlank { "AI 연결이 잠시 원활하지 않습니다." })
+        try {
+            return delegate.complete(system, messages, tools)
+        } catch (e: ProviderUnavailableException) {
+            lastError = e.message.orEmpty()
+            openUntil = clock() + openMs
+            throw e
+        }
     }
 }

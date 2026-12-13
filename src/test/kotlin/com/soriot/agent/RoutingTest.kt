@@ -58,6 +58,28 @@ class RoutingTest {
     }
 
     @Test
+    fun `circuit breaker fails fast after a provider failure, then retries after the window`() {
+        var now = 0L
+        var calls = 0
+        val flaky = object : LlmClient {
+            override val model = "flaky"
+            override fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): LlmTurn {
+                calls++
+                throw ProviderUnavailableException("AI 사용 한도를 초과했습니다.")
+            }
+        }
+        val breaker = CircuitBreakerLlmClient(flaky, openMs = 1000, clock = { now })
+        repeat(3) { runCatching { breaker.complete("s", emptyList(), emptyList()) } }
+        assertEquals(1, calls) // later calls fail immediately without touching the provider
+        assertTrue(breaker.isOpen)
+        val error = runCatching { breaker.complete("s", emptyList(), emptyList()) }.exceptionOrNull()
+        assertEquals("AI 사용 한도를 초과했습니다.", error?.message)
+        now = 1001
+        runCatching { breaker.complete("s", emptyList(), emptyList()) }
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun `failover reports the secondary's failure`() {
         val failing = object : LlmClient {
             override val model = "x"

@@ -1,6 +1,7 @@
 package com.soriot.infra
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.soriot.agent.CircuitBreakerLlmClient
 import com.soriot.agent.FailoverLlmClient
 import com.soriot.agent.LlmClient
 import com.soriot.agent.LlmRoutes
@@ -33,9 +34,10 @@ class AiConfig {
     fun llmClient(props: SoriotProperties, mapper: ObjectMapper): LlmClient {
         // Exposed only as LlmClient: GeminiClient also implements VisionClient and must not become a second vision bean.
         val gemini: LlmClient = object : LlmClient by GeminiClient(props.gemini, mapper) {}
-        if (!props.openai.enabled) return gemini
-        return FailoverLlmClient(gemini, OpenAiCompatibleClient(props.openai, mapper),
+        val chain = if (!props.openai.enabled) gemini else FailoverLlmClient(gemini, OpenAiCompatibleClient(props.openai, mapper),
             onFailover = { log.warn("llm_failover from={} to={} reason={}", props.gemini.model, props.openai.model, it.message) })
+        // After every provider has failed, answer from the rule engine immediately for 2 minutes instead of waiting on retries.
+        return CircuitBreakerLlmClient(chain, openMs = 120_000)
     }
 
     @Bean
@@ -43,7 +45,7 @@ class AiConfig {
         val lightModel = props.gemini.lightModel
         if (lightModel.isBlank() || props.gemini.apiKey.isBlank()) return LlmRoutes(llm)
         val light: LlmClient = object : LlmClient by GeminiClient(props.gemini.copy(model = lightModel, fallbackModel = ""), mapper) {}
-        return LlmRoutes(standard = llm, light = FailoverLlmClient(light, llm, cooldownMs = 30_000))
+        return LlmRoutes(standard = llm, light = FailoverLlmClient(light, llm, cooldownMs = 120_000))
     }
 
     @Bean

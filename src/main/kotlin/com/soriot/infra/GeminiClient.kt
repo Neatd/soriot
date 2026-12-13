@@ -159,6 +159,8 @@ class GeminiClient(private val props: SoriotProperties.Gemini, private val mappe
                     lastError = e
                     log.warn("gemini_error model={} status={} attempt={} body={}", model, lastStatus, attempt, e.responseBodyAsString.take(300))
                     if (NO_RETRY.contains(e.statusCode.value())) break
+                    // A per-day quota won't recover in seconds: skip the backoff and go to the fallback model / caller.
+                    if (lastStatus == 429 && e.responseBodyAsString.contains("PerDay")) break
                 } catch (e: ResourceAccessException) { // timeouts, connection resets
                     lastError = e
                     log.warn("gemini_io_error model={} attempt={} message={}", model, attempt, e.message)
