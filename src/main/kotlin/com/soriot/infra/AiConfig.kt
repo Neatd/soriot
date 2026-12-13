@@ -31,7 +31,8 @@ class AiConfig {
 
     @Bean
     fun llmClient(props: SoriotProperties, mapper: ObjectMapper): LlmClient {
-        val gemini = GeminiClient(props.gemini, mapper)
+        // Exposed only as LlmClient: GeminiClient also implements VisionClient and must not become a second vision bean.
+        val gemini: LlmClient = object : LlmClient by GeminiClient(props.gemini, mapper) {}
         if (!props.openai.enabled) return gemini
         return FailoverLlmClient(gemini, OpenAiCompatibleClient(props.openai, mapper),
             onFailover = { log.warn("llm_failover from={} to={} reason={}", props.gemini.model, props.openai.model, it.message) })
@@ -41,7 +42,7 @@ class AiConfig {
     fun llmRoutes(llm: LlmClient, props: SoriotProperties, mapper: ObjectMapper): LlmRoutes {
         val lightModel = props.gemini.lightModel
         if (lightModel.isBlank() || props.gemini.apiKey.isBlank()) return LlmRoutes(llm)
-        val light = GeminiClient(props.gemini.copy(model = lightModel, fallbackModel = ""), mapper)
+        val light: LlmClient = object : LlmClient by GeminiClient(props.gemini.copy(model = lightModel, fallbackModel = ""), mapper) {}
         return LlmRoutes(standard = llm, light = FailoverLlmClient(light, llm, cooldownMs = 30_000))
     }
 
