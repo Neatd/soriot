@@ -40,9 +40,10 @@ import com.soriot.agent.ProductSearch
 class HealthController(private val props: SoriotProperties, private val shopping: ObjectProvider<ProductSearch>) {
     @GetMapping("/health")
     fun health() = mapOf(
-        "status" to "ok", "version" to "1.1.0", "model" to props.gemini.model,
-        "fallbackModel" to props.gemini.fallbackModel, "promptVersion" to com.soriot.agent.Prompts.VERSION,
-        "llmEnabled" to props.gemini.apiKey.isNotBlank(), "shoppingEnabled" to (shopping.ifAvailable != null),
+        "status" to "ok", "version" to "1.2.0", "model" to props.gemini.model,
+        "fallbackModel" to props.gemini.fallbackModel, "lightModel" to props.gemini.lightModel,
+        "secondaryModel" to props.openai.model.takeIf { props.openai.enabled }.orEmpty(), "promptVersion" to com.soriot.agent.Prompts.VERSION,
+        "llmEnabled" to (props.gemini.apiKey.isNotBlank() || props.openai.enabled), "shoppingEnabled" to (shopping.ifAvailable != null),
         "dailyAiLimitPerUser" to props.limits.aiCallsPerUserPerDay,
     )
 }

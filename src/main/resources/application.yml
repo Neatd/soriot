@@ -43,8 +43,13 @@ soriot:
     api-key: ${GOOGLE_API_KEY:}
     model: ${GEMINI_MODEL:gemini-3.6-flash}
     fallback-model: ${GEMINI_FALLBACK_MODEL:}
+    light-model: ${GEMINI_LIGHT_MODEL:}
     thinking-level: ${GEMINI_THINKING_LEVEL:}
     timeout: ${LLM_TIMEOUT:60s}
+  openai:
+    api-key: ${OPENAI_API_KEY:}
+    base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+    model: ${OPENAI_MODEL:}
   serpapi-key: ${SERPAPI_KEY:}
   agent:
     max-steps: ${AGENT_MAX_STEPS:8}

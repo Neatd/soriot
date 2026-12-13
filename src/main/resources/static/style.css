@@ -27,7 +27,7 @@ a { color: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 /* buttons */
-.btn { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-sm); padding: 8px 14px; cursor: pointer; font-size: 14px; }
+.btn { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-sm); padding: 8px 14px; cursor: pointer; font-size: 14px; white-space: nowrap; }
 .btn:hover { border-color: var(--stone); }
 .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
 .btn.primary:hover { background: var(--indigo); border-color: var(--indigo); }
@@ -93,7 +93,7 @@ label { display: block; font-size: 13px; color: var(--stone); margin: 14px 0 6px
 @media (prefers-reduced-motion: reduce) { .thinking::after { animation: none; content: "..."; } }
 
 .look { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 18px; }
-.look .board { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.look .board { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 132px)); gap: 12px; margin-bottom: 14px; }
 .look h3 { font-size: 16px; display: flex; align-items: baseline; gap: 10px; }
 .look h3 .score { font-size: 12px; font-weight: 500; color: var(--indigo); background: var(--indigo-soft); padding: 2px 8px; border-radius: 999px; }
 .look .why { margin-top: 6px; color: var(--ink); }
@@ -139,6 +139,8 @@ details.process pre { margin: 4px 0 0; background: var(--board); padding: 8px 10
 .gap-item:first-of-type { border-top: none; }
 .gap-item .visual { width: 64px; flex: none; aspect-ratio: 3/4; background: var(--board); border-radius: var(--r-sm); display: flex; align-items: center; justify-content: center; }
 .gap-item .gain { margin-left: auto; text-align: right; }
+.gap-item > div:nth-child(2) { min-width: 0; }
+#quick .btn { margin-top: 14px; }
 .gap-item .gain strong { display: block; font-size: 20px; color: var(--indigo); }
 .empty { padding: 40px; text-align: center; background: var(--surface); border: 1px dashed var(--line); border-radius: var(--r-md); }
 .empty p { color: var(--stone); margin: 8px 0 18px; }

@@ -4,15 +4,20 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.soriot.agent.AgentContext
 import com.soriot.agent.AgentResult
-import com.soriot.agent.LlmClient
+import com.soriot.agent.LlmRoutes
+import com.soriot.agent.ModelRouter
+import com.soriot.agent.ModelTier
 import com.soriot.agent.PastTurn
 import com.soriot.agent.ProductSearch
+import com.soriot.agent.ProviderUnavailableException
+import com.soriot.agent.RuleBasedStylist
 import com.soriot.agent.StylistAgent
 import com.soriot.agent.VisionClient
 import com.soriot.agent.WeatherProvider
 import com.soriot.config.SoriotProperties
 import com.soriot.domain.Budget
 import com.soriot.domain.GarmentDraft
+import com.soriot.domain.ItemResolver
 import com.soriot.persistence.ConversationEntity
 import com.soriot.persistence.ConversationRepository
 import com.soriot.persistence.MessageEntity
@@ -26,8 +31,11 @@ import java.util.UUID
 
 /**
  * Use case: one chat turn with the stylist agent.
- * Loads closet + history, runs the agent (no DB transaction is held during the slow LLM calls),
- * persists the turn with its full trace, and records metrics for operations.
+ * Loads closet + history, routes the turn to a model tier, runs the agent (no DB transaction is held during
+ * the slow LLM calls), persists the turn with its full trace, and records metrics for operations.
+ *
+ * Degraded mode: when the daily AI quota is used up or every provider fails, the turn is answered by
+ * [RuleBasedStylist] (no LLM) instead of an error, so the stylist stays usable.
  */
 @Service
 class StylistService(
@@ -37,7 +45,7 @@ class StylistService(
     private val profiles: ProfileService,
     private val conversations: ConversationRepository,
     private val messages: MessageRepository,
-    private val llm: LlmClient,
+    private val routes: LlmRoutes,
     private val vision: VisionClient,
     private val weather: WeatherProvider,
     private val shopping: ObjectProvider<ProductSearch>,
@@ -46,7 +54,7 @@ class StylistService(
     props: SoriotProperties,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
-    private val agent = StylistAgent(llm, maxSteps = props.agent.maxSteps)
+    private val agents = ModelTier.entries.associateWith { StylistAgent(routes.forTier(it), maxSteps = props.agent.maxSteps) }
 
     fun listConversations(userId: String) = conversations.findByUserIdOrderByCreatedAtDesc(userId)
         .map { mapOf("id" to it.id, "title" to it.title, "createdAt" to it.createdAt) }
@@ -65,7 +73,7 @@ class StylistService(
 
     fun chat(userId: String, conversationId: String, message: String): AgentResult {
         val conversation = requireConversation(userId, conversationId)
-        limiter.consume(userId)
+        val quotaLeft = try { limiter.consume(userId); true } catch (e: UsageLimitExceededException) { false }
         val past = messages.findByConversationIdOrderByIdAsc(conversationId).map { m ->
             if (m.role == "user") PastTurn(true, mapper.readValue<Map<String, Any?>>(m.body)["reply"].toString())
             else mapper.readValue<AgentResult>(m.body).let { PastTurn(false, it.reply, it.outfits) }
@@ -78,10 +86,26 @@ class StylistService(
             userBudget = Budget.explicitCeiling(message),
             preferences = profiles.preferences(userId),
         )
-        val result = agent.run(message, past, ctx)
+        val result = when {
+            !quotaLeft -> degrade(message, ctx, RuleBasedStylist.Cause.QUOTA, "quota")
+            else -> {
+                val tier = ModelRouter.route(message, past, ItemResolver.resolve(message, ctx.closet.values).size)
+                try {
+                    agents.getValue(tier).run(message, past, ctx).let { it.copy(metrics = it.metrics + ("route" to tier.name)) }
+                } catch (e: ProviderUnavailableException) {
+                    log.warn("agent_degraded reason={}", e.message)
+                    degrade(message, ctx, RuleBasedStylist.Cause.PROVIDER, "provider")
+                }
+            }
+        }
         record(conversation, message, result)
         observe(result)
         return result
+    }
+
+    private fun degrade(message: String, ctx: AgentContext, cause: RuleBasedStylist.Cause, tag: String): AgentResult {
+        meters.counter("soriot.agent.degraded", "cause", tag).increment()
+        return RuleBasedStylist.answer(message, ctx, cause)
     }
 
     fun autotag(userId: String, imageId: String): GarmentDraft {

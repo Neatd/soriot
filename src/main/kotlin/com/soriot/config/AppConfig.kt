@@ -18,6 +18,7 @@ import java.time.Duration
 @ConfigurationProperties(prefix = "soriot")
 data class SoriotProperties(
     val gemini: Gemini = Gemini(),
+    val openai: OpenAi = OpenAi(),
     val serpapiKey: String = "",
     val agent: Agent = Agent(),
     val limits: Limits = Limits(),
@@ -28,10 +29,21 @@ data class SoriotProperties(
         val model: String = "gemini-3.6-flash",
         /** Used when the primary model is rate-limited, overloaded or unavailable. Empty = no fallback. */
         val fallbackModel: String = "",
+        /** Cheaper model for small talk and off-topic turns (see ModelRouter). Empty = always use `model`. */
+        val lightModel: String = "",
         /** Optional generationConfig.thinkingConfig.thinkingLevel (e.g. "low", "high"). Empty = model default. */
         val thinkingLevel: String = "",
         val timeout: Duration = Duration.ofSeconds(60),
     )
+    /** Secondary provider over the Chat Completions API, used when Gemini fails. Empty key or model = disabled. */
+    data class OpenAi(
+        val apiKey: String = "",
+        val baseUrl: String = "https://api.openai.com/v1",
+        val model: String = "",
+        val timeout: Duration = Duration.ofSeconds(60),
+    ) {
+        val enabled get() = apiKey.isNotBlank() && model.isNotBlank()
+    }
     data class Agent(val maxSteps: Int = 8)
     data class Limits(val aiCallsPerUserPerDay: Int = 30, val aiCallsTotalPerDay: Int = 500)
     data class Auth(val tokenTtl: Duration = Duration.ofDays(14))

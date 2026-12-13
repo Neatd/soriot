@@ -124,7 +124,7 @@ class StylistAgent(
             metrics = mapOf(
                 "latency_ms" to ms(started), "llm_calls" to trace.count { it["type"] == "llm" },
                 "tool_calls" to toolCalls, "guardrail_repairs" to repairs, "quality_reviews" to reviews, "guardrail_rejected_items" to rejected,
-                "model" to llm.model, "prompt_version" to Prompts.VERSION,
+                "model" to ((trace.lastOrNull { it["type"] == "llm" }?.get("model") as? String)?.ifBlank { null } ?: llm.model), "prompt_version" to Prompts.VERSION,
                 "input_tokens" to usage.inputTokens, "output_tokens" to usage.outputTokens, "total_tokens" to usage.totalTokens,
             ),
         )

@@ -81,6 +81,10 @@ nano /opt/soriot/.env
 GOOGLE_API_KEY=...
 GEMINI_MODEL=gemini-3.6-flash
 GEMINI_FALLBACK_MODEL=          # 선택: 429·장애 때 자동으로 쓸 보조 모델
+GEMINI_LIGHT_MODEL=             # 선택: 인사·잡담용 가벼운 모델 (모델 라우팅)
+OPENAI_API_KEY=                 # 선택: Gemini 장애 시 넘어갈 2순위 공급자 키
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=                   # 선택: 그 공급자 문서에 나온 모델 이름
 SERPAPI_KEY=...
 POSTGRES_PASSWORD=<위에서 만든 랜덤 문자열>
 DOMAIN=<도메인 또는 13-125-10-7.sslip.io>

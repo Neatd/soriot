@@ -102,6 +102,9 @@ function processView(trace, m) {
   const steps = trace.map((t) => {
     if (t.type === "llm") return `<div class="step">판단 ${t.step}: <b>${esc(t.calls.join(", ") || "답변 작성")}</b> <span>(${t.ms}ms)</span></div>`;
     if (t.type === "tool") return `<div class="step">${t.ok ? "도구 실행" : "도구 오류"}: <b>${esc(t.name)}</b> <span>(${t.ms}ms)</span><pre>${esc(JSON.stringify(t.args))}\n${esc(t.result)}</pre></div>`;
+    if (t.type === "fallback") {
+      return `<div class="step"><b>규칙 엔진으로 답변</b>: ${t.cause === "QUOTA" ? "오늘 AI 사용 횟수를 모두 써서" : "AI 연결이 원활하지 않아"} AI 없이 같은 코디 엔진으로 골랐어요.${t.occasion ? ` 상황: ${esc(t.occasion)}.` : ""}</div>`;
+    }
     if (t.type === "guardrail") {
       if (t.accepted) return `<div class="step"><b>검증 통과</b>: 모든 코디가 실제 옷장과 규칙 검사를 통과했어요.</div>`;
       const notes = [...(t.problems || []), ...(t.quality || [])];
@@ -109,8 +112,8 @@ function processView(trace, m) {
     }
     return "";
   }).join("");
-  return `<details class="process"><summary>답변 과정 보기 (${(m.latency_ms / 1000).toFixed(1)}초, 도구 ${m.tool_calls}회)</summary>
-    <div class="steps">${steps}<div class="step">모델 ${esc(m.model)}, 프롬프트 ${esc(m.prompt_version)}, 토큰 ${(m.total_tokens || 0).toLocaleString()}</div></div></details>`;
+  return `<details class="process"><summary>답변 과정 보기 (${m.mode === "rules-fallback" ? "규칙 엔진" : `${(m.latency_ms / 1000).toFixed(1)}초, 도구 ${m.tool_calls}회`})</summary>
+    <div class="steps">${steps}<div class="step">모델 ${esc(m.model)}${m.route ? ` (${m.route === "LIGHT" ? "가벼운 질문용" : "기본"} 경로)` : ""}, 프롬프트 ${esc(m.prompt_version)}, 토큰 ${(m.total_tokens || 0).toLocaleString()}</div></div></details>`;
 }
 
 function aiMessage(d) {
@@ -179,7 +182,7 @@ async function render() {
   app.innerHTML = `<header class="topbar"><div class="inner"><div class="wordmark">soriot</div>
       <nav class="nav">${[["chat", "스타일리스트"], ["closet", "옷장"], ["analysis", "옷장 분석"]]
         .map(([k, l]) => `<button data-page="${k}" class="${state.page === k ? "active" : ""}">${l}</button>`).join("")}</nav>
-      <div class="right">${usage ? `<span class="usage" title="${h.llmEnabled ? "AI 연결됨" : "AI 키가 설정되지 않음"}"><span class="status-dot ${h.llmEnabled ? "" : "off"}"></span>오늘 남은 질문 ${usage.remaining}회</span>` : ""}
+      <div class="right">${usage ? `<span class="usage" title="${h.llmEnabled ? "AI 연결됨" : "AI 키가 설정되지 않음"}"><span class="status-dot ${h.llmEnabled && usage.remaining > 0 ? "" : "off"}"></span>${usage.remaining > 0 ? `오늘 남은 AI 질문 ${usage.remaining}회` : "AI 질문 소진, 규칙 엔진으로 답해요"}</span>` : ""}
         <button class="btn quiet" id="profileBtn">취향 설정</button><button class="btn quiet" id="logout">로그아웃</button></div></div></header>
     <main class="page" id="main"></main><dialog id="dialog"></dialog>`;
   app.querySelectorAll("[data-page]").forEach((b) => (b.onclick = () => { state.page = b.dataset.page; render(); }));

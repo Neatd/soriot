@@ -2,6 +2,7 @@ package com.soriot.api
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.soriot.agent.ProviderUnavailableException
 import com.soriot.agent.VisionClient
 import com.soriot.agent.WeatherProvider
 import com.soriot.support.FakeVision
@@ -140,15 +141,35 @@ class ApiIntegrationTest {
     }
 
     @Test
-    fun `daily AI usage limit returns 429`() {
+    fun `after the daily AI limit the chat falls back to the rule engine instead of failing`() {
         val token = account()
+        seedDemo(token)
         val cid = newConversation(token)
         repeat(5) {
             llm.enqueue(turn(call("final_answer", "reply" to "ok")))
             chat(token, cid, "안녕").andExpect { status { isOk() } }
         }
-        chat(token, cid, "한 번 더").andExpect { status { isTooManyRequests() } }
+        val calls = llm.seen.size
+        chat(token, cid, "내일 출근룩 골라줘").andExpect {
+            status { isOk() }
+            jsonPath("$.metrics.mode") { value("rules-fallback") }
+            jsonPath("$.outfits[0].itemIds") { exists() }
+        }
+        assertEquals(calls, llm.seen.size) // no LLM call once the quota is used up
         mvc.get("/api/me/usage") { header("Authorization", bearer(token)) }.andExpect { jsonPath("$.remaining") { value(0) } }
+    }
+
+    @Test
+    fun `provider outage degrades to the rule engine`() {
+        val token = account()
+        seedDemo(token)
+        val cid = newConversation(token)
+        llm.enqueue({ _ -> throw ProviderUnavailableException("AI 사용 한도를 초과했습니다.") })
+        chat(token, cid, "데이트 코디 추천해줘").andExpect {
+            status { isOk() }
+            jsonPath("$.metrics.mode") { value("rules-fallback") }
+            jsonPath("$.trace[0].cause") { value("PROVIDER") }
+        }
     }
 
     @Test
